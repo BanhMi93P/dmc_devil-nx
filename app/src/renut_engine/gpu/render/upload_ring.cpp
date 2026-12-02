@@ -46,16 +46,39 @@ bool UploadRing::Init(plume::RenderDevice *device, const char *name, bool consta
 }
 
 bool UploadRing::AddChunk(uint64_t min_size) {
-  const uint64_t size = std::max(kChunkSize, min_size);
+  const auto flags = plume::RenderBufferFlag::CONSTANT | plume::RenderBufferFlag::VERTEX |
+                     plume::RenderBufferFlag::INDEX | plume::RenderBufferFlag::DEVICE_ADDRESSABLE |
+                     (host_cached_ ? plume::RenderBufferFlag::HOST_CACHED : plume::RenderBufferFlag::NONE);
+  auto try_create = [&](uint64_t candidate) {
+    return device_->createBuffer(plume::RenderBufferDesc::UploadBuffer(candidate, flags));
+  };
+  uint64_t size = std::max(kChunkSize, min_size);
   // Guest shaders on Vulkan read their constants with vk::RawBufferLoad from
   // these allocations: CONSTANT is what gives plume's Vulkan buffer a device
   // address (see AddressableBufferFlags).
-  auto buffer = device_->createBuffer(plume::RenderBufferDesc::UploadBuffer(
-      size, plume::RenderBufferFlag::CONSTANT | plume::RenderBufferFlag::VERTEX |
-                plume::RenderBufferFlag::INDEX | plume::RenderBufferFlag::DEVICE_ADDRESSABLE |
-                (host_cached_ ? plume::RenderBufferFlag::HOST_CACHED : plume::RenderBufferFlag::NONE)));
+  auto buffer = try_create(size);
+  if (!buffer && reclaim_fn_) {
+    reclaim_fn_();
+    buffer = try_create(size);
+  }
+  if (!buffer && size > min_size) {
+    const uint64_t min_aligned = ((std::max<uint64_t>(min_size, 1ull << 20) + (1ull << 20) - 1) & ~((1ull << 20) - 1));
+    const uint64_t fallbacks[] = {8ull << 20, 4ull << 20, min_aligned, min_size};
+    for (uint64_t candidate : fallbacks) {
+      if (candidate >= size || candidate < min_size)
+        continue;
+      auto next = try_create(candidate);
+      if (next) {
+        size = candidate;
+        buffer = std::move(next);
+        break;
+      }
+    }
+  }
   if (!buffer) {
-    RGPU_ERROR("Upload ring '{}': createBuffer({} bytes) failed", name_, size);
+    static uint32_t logged = 0;
+    if (logged++ < 16)
+      RGPU_ERROR("Upload ring '{}': createBuffer({} bytes, min {}) failed", name_, size, min_size);
     return false;
   }
   void *mapped = buffer->map();

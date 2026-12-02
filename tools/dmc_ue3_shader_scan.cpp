@@ -119,6 +119,52 @@ struct mspack_system g_mem_sys = {
     MemMessage, MemAlloc, MemFree, MemCopy,  nullptr,
 };
 
+bool DecompXMemBlock(const uint8_t *bp, size_t csz, uint8_t *out, size_t usz,
+                     int wbits) {
+  std::vector<uint8_t> stripped;
+  size_t pos = 0;
+  size_t u_acc = 0;
+  while (pos + 2 <= csz && u_acc < usz) {
+    uint32_t sub_u = 0x8000;
+    uint32_t sub_c = 0;
+    if (bp[pos] == 0xFF) {
+      if (pos + 5 > csz)
+        break;
+      sub_u = (uint32_t(bp[pos + 1]) << 8) | bp[pos + 2];
+      sub_c = (uint32_t(bp[pos + 3]) << 8) | bp[pos + 4];
+      pos += 5;
+    } else {
+      sub_c = (uint32_t(bp[pos]) << 8) | bp[pos + 1];
+      pos += 2;
+    }
+    if (sub_c == 0 || pos + sub_c > csz)
+      break;
+    stripped.insert(stripped.end(), bp + pos, bp + pos + sub_c);
+    pos += sub_c;
+    u_acc += sub_u;
+  }
+
+  const uint8_t *feed_ptr = stripped.empty() ? bp : stripped.data();
+  size_t feed_sz = stripped.empty() ? csz : stripped.size();
+
+  MemFile fin{};
+  fin.is_write = false;
+  fin.r = {feed_ptr, feed_sz, 0};
+  MemFile fout{};
+  fout.is_write = true;
+  fout.w = {out, usz, 0};
+
+  struct lzxd_stream *lzx = lzxd_init(
+      &g_mem_sys, reinterpret_cast<struct mspack_file *>(&fin),
+      reinterpret_cast<struct mspack_file *>(&fout), wbits, 0, 0x8000,
+      static_cast<off_t>(usz), 0);
+  if (!lzx)
+    return false;
+  int err = lzxd_decompress(lzx, static_cast<off_t>(usz));
+  lzxd_free(lzx);
+  return err == MSPACK_ERR_OK;
+}
+
 bool DecompressLzxChunk(const uint8_t *data, size_t size, size_t offset,
                         std::vector<uint8_t> &out, size_t *next_off = nullptr) {
   if (offset + 16 > size)
@@ -155,67 +201,20 @@ bool DecompressLzxChunk(const uint8_t *data, size_t size, size_t offset,
     return false;
 
   out.resize(sum_uncomp);
-  std::vector<uint8_t> stripped;
   size_t in_cursor = payload_off;
   size_t out_cursor = 0;
+  int wbits = 17;
+  if (block_size <= 0x8000)
+    wbits = 15;
+  else if (block_size <= 0x10000)
+    wbits = 16;
   for (uint32_t i = 0; i < num_blocks; ++i) {
     uint32_t csz = blocks[i].comp;
     uint32_t usz = blocks[i].uncomp;
     if (usz == 0 || in_cursor + csz > size || out_cursor + usz > out.size())
       return false;
-
-    // Xbox 360 XMemCompress frames each <=32KB LZX sub-block with either:
-    //   0xFF <u16_be uncomp> <u16_be comp> <comp bytes>
-    // or <u16_be comp> <comp bytes> (uncomp = 0x8000), terminated by comp == 0
-    // or end of block.
-    stripped.clear();
-    const uint8_t *bp = data + in_cursor;
-    size_t pos = 0;
-    size_t u_acc = 0;
-    while (pos + 2 <= csz && u_acc < usz) {
-      uint32_t sub_u = 0x8000;
-      uint32_t sub_c = 0;
-      if (bp[pos] == 0xFF) {
-        if (pos + 5 > csz)
-          break;
-        sub_u = (uint32_t(bp[pos + 1]) << 8) | bp[pos + 2];
-        sub_c = (uint32_t(bp[pos + 3]) << 8) | bp[pos + 4];
-        pos += 5;
-      } else {
-        sub_c = (uint32_t(bp[pos]) << 8) | bp[pos + 1];
-        pos += 2;
-      }
-      if (sub_c == 0 || pos + sub_c > csz)
-        break;
-      stripped.insert(stripped.end(), bp + pos, bp + pos + sub_c);
-      pos += sub_c;
-      u_acc += sub_u;
-    }
-
-    const uint8_t *feed_ptr = stripped.empty() ? bp : stripped.data();
-    size_t feed_sz = stripped.empty() ? csz : stripped.size();
-
-    MemFile fin{};
-    fin.is_write = false;
-    fin.r = {feed_ptr, feed_sz, 0};
-    MemFile fout{};
-    fout.is_write = true;
-    fout.w = {out.data() + out_cursor, usz, 0};
-
-    int wbits = 17;
-    if (block_size <= 0x8000)
-      wbits = 15;
-    else if (block_size <= 0x10000)
-      wbits = 16;
-    struct lzxd_stream *lzx =
-        lzxd_init(&g_mem_sys, reinterpret_cast<struct mspack_file *>(&fin),
-                  reinterpret_cast<struct mspack_file *>(&fout), wbits, 0,
-                  0x8000, static_cast<off_t>(usz), 0);
-    if (!lzx)
-      return false;
-    int err = lzxd_decompress(lzx, static_cast<off_t>(usz));
-    lzxd_free(lzx);
-    if (err != MSPACK_ERR_OK)
+    if (!DecompXMemBlock(data + in_cursor, csz, out.data() + out_cursor, usz,
+                         wbits))
       return false;
 
     in_cursor += csz;
@@ -285,6 +284,52 @@ void ScanBuffer(const uint8_t *buf, size_t len, const fs::path &out_dir,
   }
 }
 
+void ParseSeekFreeShaderCache(const uint8_t *sc, size_t len,
+                              const fs::path &out_dir,
+                              std::unordered_set<uint64_t> &seen_hashes,
+                              Stats &st) {
+  if (len < 24 || Be32(sc) != 0xFFFFFFFFu)
+    return;
+  size_t p = 17;
+  uint32_t num_types = Be32(sc + p);
+  p += 4;
+  if (num_types > 2048)
+    return;
+  std::vector<uint8_t> out;
+  for (uint32_t t = 0; t < num_types; ++t) {
+    if (p + 12 > len)
+      return;
+    p += 8;  // FName
+    uint32_t nsh = Be32(sc + p);
+    p += 4;
+    if (nsh > 65536 || p + size_t(nsh) * 24 + 4 > len)
+      return;
+    p += size_t(nsh) * 24;
+    uint32_t nch = Be32(sc + p);
+    p += 4;
+    if (nch > 4096)
+      return;
+    for (uint32_t c = 0; c < nch; ++c) {
+      if (p + 8 > len)
+        return;
+      uint32_t cu = Be32(sc + p), cc = Be32(sc + p + 4);
+      p += 8;
+      if (p + cc > len || cu == 0 || cu > 32u * 1024u * 1024u)
+        return;
+      out.resize(cu);
+      if (DecompXMemBlock(sc + p, cc, out.data(), cu, 17) ||
+          DecompXMemBlock(sc + p, cc, out.data(), cu, 16) ||
+          DecompXMemBlock(sc + p, cc, out.data(), cu, 15)) {
+        st.chunks_ok++;
+        ScanBuffer(out.data(), out.size(), out_dir, seen_hashes, st);
+      } else {
+        st.chunks_fail++;
+      }
+      p += cc;
+    }
+  }
+}
+
 void ProcessXxxFile(const fs::path &path, const fs::path &out_dir,
                     std::unordered_set<uint64_t> &seen_hashes, Stats &st) {
   FILE *fp = std::fopen(path.string().c_str(), "rb");
@@ -316,14 +361,14 @@ void ProcessXxxFile(const fs::path &path, const fs::path &out_dir,
   // Case 1: Whole-file LZX compressed chunk(s) (block_size = 0x20000 or
   // 0x10000).
   if (word1 == 0x00020000u || word1 == 0x00010000u || word1 == 0x00008000u) {
-    std::vector<uint8_t> decomp;
+    std::vector<uint8_t> decomp, all;
     size_t off = 0;
     while (off + 16 <= data.size() && Be32(data.data() + off) == 0x9E2A83C1u) {
       size_t next_off = 0;
       if (DecompressLzxChunk(data.data(), data.size(), off, decomp,
                              &next_off)) {
         st.chunks_ok++;
-        ScanBuffer(decomp.data(), decomp.size(), out_dir, seen_hashes, st);
+        all.insert(all.end(), decomp.begin(), decomp.end());
         if (next_off <= off)
           break;
         off = next_off;
@@ -332,6 +377,8 @@ void ProcessXxxFile(const fs::path &path, const fs::path &out_dir,
         break;
       }
     }
+    if (!all.empty())
+      ScanBuffer(all.data(), all.size(), out_dir, seen_hashes, st);
     return;
   }
 
@@ -345,7 +392,7 @@ void ProcessXxxFile(const fs::path &path, const fs::path &out_dir,
     pos += static_cast<size_t>(flen);
   else if (flen < 0)
     pos += static_cast<size_t>(-flen) * 2;
-  if (pos + 48 > data.size())
+  if (pos + 68 > data.size())
     return;
 
   uint32_t pkg_flags = Be32(data.data() + pos);
@@ -353,6 +400,10 @@ void ProcessXxxFile(const fs::path &path, const fs::path &out_dir,
   if (!(pkg_flags & 0x02000000u))
     return; // PKG_StoreCompressed not set
 
+  uint32_t name_cnt = Be32(data.data() + pos);
+  uint32_t name_off = Be32(data.data() + pos + 4);
+  uint32_t exp_cnt = Be32(data.data() + pos + 8);
+  uint32_t exp_off = Be32(data.data() + pos + 12);
   // Skip NameCount..DependsOffset (7*4), ImportExportGuidsOffset (4),
   // Import/ExportGuidsCount (8), ThumbnailTableOffset (4), Guid (16) = 60 bytes
   pos += 60;
@@ -375,19 +426,73 @@ void ProcessXxxFile(const fs::path &path, const fs::path &out_dir,
   if (pos + size_t(chunk_count) * 16 > data.size())
     return;
 
+  uint32_t uo0 = Be32(data.data() + pos);
+  std::vector<uint8_t> vbuf;
+  if (uo0 <= data.size())
+    vbuf.assign(data.begin(), data.begin() + uo0);
   std::vector<uint8_t> decomp;
+  bool all_ok = true;
   for (uint32_t c = 0; c < chunk_count; ++c) {
     uint32_t comp_off = Be32(data.data() + pos + c * 16 + 8);
     uint32_t comp_sz = Be32(data.data() + pos + c * 16 + 12);
     if (comp_sz == 0 || size_t(comp_off) + comp_sz > data.size()) {
       st.chunks_fail++;
+      all_ok = false;
       continue;
     }
     if (DecompressLzxChunk(data.data(), data.size(), comp_off, decomp)) {
       st.chunks_ok++;
-      ScanBuffer(decomp.data(), decomp.size(), out_dir, seen_hashes, st);
+      if (all_ok)
+        vbuf.insert(vbuf.end(), decomp.begin(), decomp.end());
+      else
+        ScanBuffer(decomp.data(), decomp.size(), out_dir, seen_hashes, st);
     } else {
       st.chunks_fail++;
+      all_ok = false;
+    }
+  }
+  if (!all_ok || vbuf.empty())
+    return;
+
+  ScanBuffer(vbuf.data(), vbuf.size(), out_dir, seen_hashes, st);
+
+  // Also decompress nested FCompressedShaderCodeCache inside SeekFreeShaderCache.
+  if (name_off >= vbuf.size() || exp_off >= vbuf.size())
+    return;
+  std::vector<std::string> names;
+  names.reserve(name_cnt);
+  size_t p = name_off;
+  for (uint32_t i = 0; i < name_cnt && p + 4 <= vbuf.size(); ++i) {
+    int32_t l = Be32s(vbuf.data() + p);
+    p += 4;
+    std::string s;
+    if (l > 0 && p + size_t(l) <= vbuf.size()) {
+      s.assign(reinterpret_cast<const char *>(vbuf.data() + p), size_t(l - 1));
+      p += size_t(l);
+    } else if (l < 0 && p + size_t(-l) * 2 <= vbuf.size()) {
+      p += size_t(-l) * 2;
+    } else {
+      break;
+    }
+    p += 8;
+    names.push_back(std::move(s));
+  }
+  p = exp_off;
+  for (uint32_t i = 0; i < exp_cnt && p + 48 <= vbuf.size(); ++i) {
+    p += 12;
+    uint32_t ni = Be32(vbuf.data() + p);
+    p += 8 + 4 + 8;
+    uint32_t ser_sz = Be32(vbuf.data() + p);
+    uint32_t ser_off = Be32(vbuf.data() + p + 4);
+    p += 8 + 4;
+    if (p + 4 > vbuf.size())
+      break;
+    uint32_t gnc = Be32(vbuf.data() + p);
+    p += 4 + size_t(gnc) * 4 + 20;
+    if (ni < names.size() && names[ni] == "SeekFreeShaderCache" &&
+        uint64_t(ser_off) + ser_sz <= vbuf.size()) {
+      ParseSeekFreeShaderCache(vbuf.data() + ser_off, ser_sz, out_dir,
+                               seen_hashes, st);
     }
   }
 }

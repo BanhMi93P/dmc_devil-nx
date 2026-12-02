@@ -134,7 +134,7 @@ enum Op : uint16_t {
   kBlendConstants,
   // banjo-nx (2026-11-21, the deko3d command stage): plume's deko3d calls that take the list, and the image tables.
   kD3PushUniform, kD3BindUniform, kD3BindStorage, kD3SetSharedWords, kD3SharedLines, kD3BindFragTextures,
-  kD3BindMemExport, kD3BindFetchData, kD3FlushL2, kD3DiscardNextDraw, kD3SampleMask, kD3NextPrimitive, kD3BufferWait,
+  kD3BindMemExport, kD3BindFetchData, kD3FlushL2, kD3DiscardNextDraw, kD3InvalidateZcull, kD3SampleMask, kD3NextPrimitive, kD3BufferWait,
   kD3ReportCounter, kD3ImageTrack, kD3VerifyShared,
   kStageCall,  // banjo-nx (2026-11-21, item 5): StageCall
   kD3PushUniformRaw,  // banjo-nx (2026-11-21, item 3): detail::PushUniformRawBegin
@@ -613,6 +613,7 @@ void Play(plume::RenderCommandList *cmd, const uint8_t *p, const uint8_t *end) {
     }
     case kD3FlushL2: plume::Deko3DFlushL2(cmd); break;
     case kD3DiscardNextDraw: plume::Deko3DDiscardNextDraw(cmd); break;
+    case kD3InvalidateZcull: plume::Deko3DInvalidateZcull(cmd); break;
     case kD3SampleMask: plume::Deko3DSetSampleMask(cmd, At<CountHead>(p).count); break;
     case kD3NextPrimitive: plume::Deko3DSetNextPrimitive(cmd, At<CountHead>(p).count); break;
     case kD3BufferWait: {
@@ -1175,6 +1176,7 @@ void BindMemExport(const plume::RenderBuffer *buffer) { g_recorder.D3Ptr(kD3Bind
 void BindFetchData(uint64_t address, uint32_t size) { g_recorder.D3FetchData(address, size); }
 void FlushL2() { g_recorder.D3Bare(kD3FlushL2); }
 void DiscardNextDraw() { g_recorder.D3Bare(kD3DiscardNextDraw); }
+void InvalidateZcull() { g_recorder.D3Bare(kD3InvalidateZcull); }
 void SetSampleMask(uint32_t mask) { g_recorder.D3Word(kD3SampleMask, mask); }
 void SetNextPrimitive(uint32_t primitive) { g_recorder.D3Word(kD3NextPrimitive, primitive); }
 void BufferWait(uint32_t invalidate, bool countsAsBufferWait) { g_recorder.D3BufferWait(invalidate, countsAsBufferWait); }

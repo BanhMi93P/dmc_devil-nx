@@ -12,6 +12,7 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#include <atomic>
 #include <cstring>
 
 #include <rex/assert.h>
@@ -195,17 +196,47 @@ u32 XMAInitializeContext_entry(mapped_void context_ptr, ppc_ptr_t<XMA_CONTEXT_IN
   return 0;
 }
 
-u32 XMASetLoopData_entry(mapped_void context_ptr, ppc_ptr_t<XMA_CONTEXT_DATA> loop_data) {
-  XMA_CONTEXT_DATA context(context_ptr);
+// Port 463 (xma_set_loop_data_exact): XMASetLoopData takes 12-byte XMA_LOOP_DATA (loop_start, loop_end,
+// loop_count, loop_subframe_end, loop_subframe_skip) and atomically updates only the loop bits in DWORDs 0, 1, 3, 4.
+REXCVAR_DEFINE_BOOL(xma_set_loop_data_exact, true, "Audio",
+                    "Read 12-byte XMA_LOOP_DATA in XMASetLoopData and update only the loop fields atomically")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
-  context.loop_start = loop_data->loop_start;
-  context.loop_end = loop_data->loop_end;
-  context.loop_count = loop_data->loop_count;
-  context.loop_subframe_end = loop_data->loop_subframe_end;
-  context.loop_subframe_skip = loop_data->loop_subframe_skip;
+static void UpdateBeContextBits(void* context_ptr, size_t dword_index, uint32_t mask, uint32_t shifted_value) {
+  auto* words = static_cast<uint32_t*>(context_ptr);
+  std::atomic_ref<uint32_t> cell(words[dword_index]);
+  uint32_t cur_be = cell.load(std::memory_order_relaxed);
+  for (;;) {
+    const uint32_t next_host = (rex::byte_swap(cur_be) & ~mask) | (shifted_value & mask);
+    const uint32_t next_be = rex::byte_swap(next_host);
+    if (cell.compare_exchange_weak(cur_be, next_be, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+      break;
+    }
+  }
+}
 
-  context.Store(context_ptr);
-
+u32 XMASetLoopData_entry(mapped_void context_ptr, ppc_ptr_t<XMA_LOOP_DATA> loop_data) {
+  if (!context_ptr || !loop_data)
+    return 0;
+  static const bool exact = REXCVAR_GET(xma_set_loop_data_exact);
+  if (!exact) {
+    const auto* as_context = reinterpret_cast<const XMA_CONTEXT_DATA*>(loop_data.host_address());
+    XMA_CONTEXT_DATA context(context_ptr);
+    context.loop_start = as_context->loop_start;
+    context.loop_end = as_context->loop_end;
+    context.loop_count = as_context->loop_count;
+    context.loop_subframe_end = as_context->loop_subframe_end;
+    context.loop_subframe_skip = as_context->loop_subframe_skip;
+    context.Store(context_ptr);
+    return 0;
+  }
+  void* dst = context_ptr.host_address();
+  UpdateBeContextBits(dst, 0, 0xFFu << 12, uint32_t(loop_data->loop_count) << 12);
+  UpdateBeContextBits(dst, 1, (0x3u << 12) | (0x7u << 17),
+                      ((uint32_t(loop_data->loop_subframe_end) & 0x3u) << 12) |
+                          ((uint32_t(loop_data->loop_subframe_skip) & 0x7u) << 17));
+  UpdateBeContextBits(dst, 3, 0x03FFFFFFu, uint32_t(loop_data->loop_start));
+  UpdateBeContextBits(dst, 4, 0x03FFFFFFu, uint32_t(loop_data->loop_end));
   return 0;
 }
 

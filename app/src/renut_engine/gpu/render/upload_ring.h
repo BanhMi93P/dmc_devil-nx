@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -81,6 +82,7 @@ public:
   }
   UploadAllocation Upload(const void *data, uint64_t size, uint64_t alignment = 256);
   uint64_t Bytes() const;
+  void SetReclaimCallback(std::function<void()> cb) { reclaim_fn_ = std::move(cb); }
 
 private:
   struct Chunk {
@@ -105,6 +107,7 @@ private:
   size_t window_chunks_ = 1;
   uint32_t window_resets_ = 0;
   static inline uint64_t s_resets_ = 1;
+  std::function<void()> reclaim_fn_;
 };
 
 } // namespace renut::gpu

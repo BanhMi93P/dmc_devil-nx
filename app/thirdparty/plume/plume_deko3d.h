@@ -1013,6 +1013,8 @@ namespace plume {
     // 0x0DF RasterizerEnable 0, then 1 again: plume's pipelines all rasterize): its vertex shader runs and exports, no
     // primitive reaches clipping, setup or the scissor.
     void Deko3DDiscardNextDraw(RenderCommandList *commandList);
+    // Port 426 (renut_restore_zcull_drop): drop Zcull after EDRAM depth restore pixel shader draw.
+    void Deko3DInvalidateZcull(RenderCommandList *commandList);
     // Port 166 (from fnxf_xiii): the samples the next draws write (dkCmdBufSetSampleMask, 16 bits), recorded only when it
     // changes (Deko3DCommandList::sampleMaskSet; 0xFFFF: every sample).
     void Deko3DSetSampleMask(RenderCommandList *commandList, uint32_t mask);
@@ -1244,6 +1246,7 @@ namespace plume {
     // zcull: the queue keeps its Zcull context (hierarchical depth culling; SwitchWakerHD saw depth-biased decals dropped in
     // 4x8 tiles with it).
     struct Deko3DOptions {
+        bool swapchainCompression = true;  // Port 479: false skips HwCompression decompression on present
         bool depthCompression = false;
         bool zcull = false;
         // sasrt-nx (2026-11-11, port 82; its GPU list's row 2; UNTESTED), sasrt_gpu_precise_stencil_write: a pipeline's

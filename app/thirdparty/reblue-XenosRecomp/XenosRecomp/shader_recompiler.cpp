@@ -3,6 +3,7 @@
 #ifdef RENUT_RECOMP
 #include "banjo_pred_select.h"  // banjo-nx: predicated blocks without a branch
 #include "banjo_bool_spec.h"    // banjo-nx: bool constants as specialization constants
+#include <cstdlib>
 #include <set>
 #endif
 
@@ -177,6 +178,16 @@ static constexpr std::pair<DeclUsage, size_t> INTERPOLATORS[] =
     { DeclUsage::Position, 2 },
 #endif
 };
+
+#ifdef RENUT_RECOMP
+// renut-ultimate (port 475): RENUT_RECOMP_ACYCLIC_REORDER=0 in the environment, an acyclic shader the structurizer
+// rejects goes to the switch(pc) state machine, as before.
+static bool AcyclicReorderOn()
+{
+    static const bool on = [] { const char* v = std::getenv("RENUT_RECOMP_ACYCLIC_REORDER"); return !(v && v[0] == '0'); }();
+    return on;
+}
+#endif
 
 static constexpr std::string_view TEXTURE_DIMENSIONS[] = 
 {
@@ -2684,6 +2695,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     uint32_t instrSize = shader->size;
     bool simpleControlFlow = true;
 
+    // renut-ultimate (port 475): the straight-line order of an acyclic shader the structurizer rejects.
+    bool reordered = false;
+    std::vector<uint32_t> reorderPosition;
+    std::vector<uint8_t> reorderFallsThrough;
+    std::vector<size_t> reorderBlockStart;
+
 #ifdef RENUT_RECOMP
     // Per-instruction control flow summary for the structurizer below.
     enum class CfKind : uint8_t { None, Cond, Uncond, LoopStart, LoopEnd };
@@ -2695,6 +2712,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     std::vector<CfSummary> cfSummaries;
     std::vector<uint32_t> loopStarts;
     std::unordered_map<uint32_t, uint32_t> loopEndFor;
+    std::vector<ControlFlowInstruction> cfs;
     uint32_t cfIndex = 0;
 
     while (instrAddress < instrSize)
@@ -2761,6 +2779,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
             if (address != 0)
                 instrSize = std::min<uint32_t>(instrSize, address * 12);
 
+            cfs.push_back(cfInstr);
             ++cfIndex;
         }
 
@@ -2768,23 +2787,15 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         instrAddress += 12;
     }
 
+    const uint32_t instrCount = (instrSize / 12) * 2;
+    if (cfs.size() > instrCount)
+        cfs.resize(instrCount);
+
     if (!loopStarts.empty())
         simpleControlFlow = false;
 
     if (simpleControlFlow)
     {
-        // Recursive-descent structurizer. Xenos control flow in practice is
-        // structured code lowered to forward jumps: "cjmp c, ELSE; then;
-        // jmp MERGE; ELSE: else" diamonds where the compiler may retarget the
-        // then-exit jump at an ENCLOSING merge point (jump chaining), plus
-        // LoopStart/LoopEnd pairs. structure() walks a region [lo, hi) with
-        // the continuation index "cont" (where control flows after hi): a
-        // trailing unconditional jump to the continuation is a no-op after
-        // structuring, a conditional jump opens an if (with an else branch
-        // when the instruction before its target is an unconditional jump to
-        // a legal merge point). Any other shape rejects the shader back to
-        // the switch(pc) state machine.
-        const uint32_t instrCount = (instrSize / 12) * 2;
         if (cfSummaries.size() > instrCount)
             cfSummaries.resize(instrCount);
 
@@ -2817,9 +2828,6 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                             return false;
                         i = hi;
                     }
-                    // A then-exit jump targeting the cond target itself is a
-                    // no-op (empty else); fall through to the plain-if path,
-                    // whose trailing-jump rule deletes it.
                     else if (t < hi && t - 1 > i && cfSummaries[t - 1].kind == CfKind::Uncond &&
                              cfSummaries[t - 1].target != t)
                     {
@@ -2869,7 +2877,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                     break;
                 }
                 case CfKind::LoopEnd:
-                    return false; // reached without its LoopStart
+                    return false;
 
                 default:
                     ++i;
@@ -2886,6 +2894,71 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     {
         ifEndLabels.clear();
         elseLabels.clear();
+        // Port 475: emit acyclic CF that structure() rejected as straight-line code with Kahn's topological order.
+        const uint32_t n = std::min<uint32_t>(instrCount, uint32_t(cfs.size()));
+        bool loopsOrCalls = false;
+        std::vector<std::vector<uint32_t>> next(n);
+        std::vector<uint32_t> incoming(n, 0);
+        for (uint32_t k = 0; k < n; ++k)
+        {
+            const auto op = cfs[k].opcode;
+            if (op == ControlFlowOpcode::LoopStart || op == ControlFlowOpcode::LoopEnd ||
+                op == ControlFlowOpcode::CondCall || op == ControlFlowOpcode::Return)
+                loopsOrCalls = true;
+            const bool falls = op != ControlFlowOpcode::ExecEnd &&
+                               !(op == ControlFlowOpcode::CondJmp && cfs[k].condJmp.isUnconditional);
+            if (falls && k + 1 < n)
+                next[k].push_back(k + 1);
+            if (op == ControlFlowOpcode::CondJmp && uint32_t(cfs[k].condJmp.address) < n &&
+                uint32_t(cfs[k].condJmp.address) != k + 1)
+                next[k].push_back(uint32_t(cfs[k].condJmp.address));
+            for (uint32_t s : next[k])
+                ++incoming[s];
+        }
+        std::vector<uint32_t> ready;
+        for (uint32_t k = 0; k < n; ++k)
+            if (incoming[k] == 0)
+                ready.push_back(k);
+        uint32_t placed = 0;
+        while (!ready.empty())
+        {
+            const uint32_t k = ready.back();
+            ready.pop_back();
+            ++placed;
+            for (uint32_t s : next[k])
+                if (--incoming[s] == 0)
+                    ready.push_back(s);
+        }
+        if (!loopsOrCalls && placed == n && n > 0 && AcyclicReorderOn())
+        {
+            std::vector<uint32_t> incomingAgain(n, 0);
+            for (uint32_t k = 0; k < n; ++k)
+                for (uint32_t s : next[k])
+                    ++incomingAgain[s];
+            std::set<uint32_t> readySet;
+            for (uint32_t k = 0; k < n; ++k)
+                if (incomingAgain[k] == 0)
+                    readySet.insert(k);
+            reorderPosition.assign(n, UINT32_MAX);
+            uint32_t at = 0;
+            while (!readySet.empty())
+            {
+                const uint32_t k = *readySet.begin();
+                readySet.erase(readySet.begin());
+                reorderPosition[k] = at++;
+                for (uint32_t s : next[k])
+                    if (--incomingAgain[s] == 0)
+                        readySet.insert(s);
+            }
+            reorderFallsThrough.assign(n, 0);
+            for (uint32_t k = 0; k < n; ++k)
+            {
+                const auto op = cfs[k].opcode;
+                reorderFallsThrough[k] = op != ControlFlowOpcode::ExecEnd &&
+                                         !(op == ControlFlowOpcode::CondJmp && cfs[k].condJmp.isUnconditional);
+            }
+            reordered = at == n && reorderPosition[0] == 0;
+        }
     }
 #else
     while (instrAddress < instrSize)
@@ -2943,6 +3016,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         out += '\n';
         indentation = 1;
     }
+    else if (reordered)  // port 475
+    {
+        out += "\n\tuint skipTo = 0;\n";
+    }
     else
     {
         out += "\n\tuint pc = 0;\n";
@@ -2952,9 +3029,18 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         out += "\t\t{\n";
     }
 
+    uint32_t pc = 0;
+    auto positionOf = [&](uint64_t cf) -> uint32_t
+    {
+        return cf < reorderPosition.size() ? reorderPosition[cf] : uint32_t(reorderPosition.size());
+    };
+
+#ifdef RENUT_RECOMP
+    for (const auto& cfInstr : cfs)
+    {
+#else
     controlFlowCode = code;
     instrAddress = 0;
-    uint32_t pc = 0;
 
     while (instrAddress < instrSize)
     {
@@ -2965,7 +3051,17 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
 
         for (auto& cfInstr : controlFlow)
         {
-            if (!simpleControlFlow)
+#endif
+            if (reordered)  // port 475
+            {
+                reorderBlockStart.push_back(out.size());
+                println("\tif (skipTo <= {})", positionOf(pc));
+                out += "\t{\n";
+                indentation = 2;
+                if (pc < reorderFallsThrough.size() && reorderFallsThrough[pc])
+                    println("\t\tskipTo = {};", positionOf(uint64_t(pc) + 1));
+            }
+            else if (!simpleControlFlow)
             {
                 indentation = 3;
                 println("\t\tcase {}:", pc);
@@ -3141,7 +3237,11 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 {
                     // Structured mode: the then-branch exit jump was consumed by
                     // the "} else {" emitted at the next instruction.
-                    if (!simpleControlFlow)
+                    if (reordered)  // port 475
+                    {
+                        println("\t\tskipTo = {};", positionOf(cfInstr.condJmp.address));
+                    }
+                    else if (!simpleControlFlow)
                     {
                         println("\t\t\tpc = {};", uint32_t(cfInstr.condJmp.address));
                         out += "\t\t\tcontinue;\n";
@@ -3178,6 +3278,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                         indent();
                         out += "{\n";
                         ++indentation;
+                    }
+                    else if (reordered)  // port 475
+                    {
+                        out += "\t\t{\n";
+                        println("\t\t\tskipTo = {};", positionOf(cfInstr.condJmp.address));
+                        out += "\t\t}\n";
                     }
                     else
                     {
@@ -3381,6 +3487,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                         out += "return;\n";
                     }
                 }
+                else if (reordered)  // port 475
+                {
+                    out += "\t\treturn;\n";
+                }
                 else
                 {
                     out += "\t\t\tbreak;\n";
@@ -3393,13 +3503,39 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 indent();
                 out += "}\n";
             }
+            if (reordered)  // port 475
+                out += "\t}\n";
+#ifdef RENUT_RECOMP
+    }
+#else
         }
 
         controlFlowCode += 3;
         instrAddress += 12;
     }
+#endif
 
-    if (!simpleControlFlow)
+    if (reordered)  // port 475
+    {
+        const size_t n = reorderPosition.size();
+        if (reorderBlockStart.size() != n)
+        {
+            fprintf(stderr, "renut_cf_census: acyclic reorder: %zu CF instructions emitted, %zu ordered\n",
+                    reorderBlockStart.size(), n);
+            abort();
+        }
+        const size_t textEnd = out.size();
+        std::vector<std::string> blocks(n);
+        for (size_t i = 0; i < n; ++i)
+        {
+            const size_t end = i + 1 < n ? reorderBlockStart[i + 1] : textEnd;
+            blocks[reorderPosition[i]] = out.substr(reorderBlockStart[i], end - reorderBlockStart[i]);
+        }
+        out.resize(reorderBlockStart[0]);
+        for (const std::string& b : blocks)
+            out += b;
+    }
+    else if (!simpleControlFlow)
     {
         out += "\t\t\tbreak;\n";
         out += "\t\t}\n";

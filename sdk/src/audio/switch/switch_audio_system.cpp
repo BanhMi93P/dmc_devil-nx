@@ -198,6 +198,10 @@ struct SwitchAudioSystem::Output {
   std::array<AudioOutBuffer, kBufferCount> buffers{};
   std::array<s16*, kBufferCount> samples{};
   std::array<float, kBufferSamples * 2> mix{};
+  // blur-nx / Port 283: keep audout-refused buffers and retry them instead of losing them from rotation.
+  uint32_t unappended = 0;
+  uint64_t append_failures = 0, append_retried = 0;
+  uint64_t unappended_since = 0;
 };
 
 std::unique_ptr<AudioSystem> SwitchAudioSystem::Create(
@@ -407,7 +411,33 @@ void SwitchAudioSystem::FillAndAppend(size_t buffer_index) {
     }
   }
   if (R_FAILED(rc)) {
-    REXLOG_ERROR("SwitchAudioSystem: audoutAppendAudioOutBuffer failed: 0x{:08X}", rc);
+    if (!output.unappended)
+      output.unappended_since = armGetSystemTick();
+    output.unappended |= 1u << buffer_index;
+    const uint64_t n = ++output.append_failures;
+    if (n <= 8 || (n & 255) == 0) {
+      REXLOG_ERROR("SwitchAudioSystem: audoutAppendAudioOutBuffer failed: 0x{:08X} (failure {}; pending 0x{:X})",
+                   rc, n, output.unappended);
+    }
+  }
+}
+
+void SwitchAudioSystem::RetryUnappended() {
+  Output& output = *output_;
+  for (size_t i = 0; i < kBufferCount && output.unappended; ++i) {
+    if (!(output.unappended & (1u << i)))
+      continue;
+    if (R_FAILED(audoutAppendAudioOutBuffer(&output.buffers[i]))) {
+      ++output.append_failures;
+      return;
+    }
+    output.unappended &= ~(1u << i);
+    ++output.append_retried;
+    if (!output.unappended) {
+      REXLOG_WARN("SwitchAudioSystem: audout takes buffers again, {:.0f} ms after refusal ({} failures, {} retried)",
+                  double(armTicksToNs(armGetSystemTick() - output.unappended_since)) / 1e6, output.append_failures,
+                  output.append_retried);
+    }
   }
 }
 
@@ -450,7 +480,8 @@ void SwitchAudioSystem::OutputThreadMain() {
   u64 deadline = armGetSystemTick() + interval;
   while (output.running.load(std::memory_order_relaxed)) {
     if (on_system_core) RexSwitchSampleCoreIdle();  // banjo-nx (2026-10-27): at most every 100 ms
-    u64 timeout_ns = kWaitTimeoutNs;
+    if (output.unappended) RetryUnappended();
+    u64 timeout_ns = output.unappended ? 5'000'000ull : kWaitTimeoutNs;
     if (output.pump) {
       const u64 now = armGetSystemTick();
       if (now >= deadline) {

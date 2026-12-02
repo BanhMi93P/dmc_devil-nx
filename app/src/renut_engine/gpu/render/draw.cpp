@@ -237,6 +237,35 @@ REXCVAR_DEFINE_BOOL(banjo_renut_mesh_objects, true, "Banjo/Enhancements",
                     "resolves to (its streams' and index buffer's copies), found by one probe of what it is made of; "
                     "every copy dropped retires the objects (pushed, not checked per draw). Exact. In-run A/B target 42")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+// asura-nx (v1.0.0) / gears-nx (2026-11-20): bidirectional 32bpp EDRAM view carry + fused 7e3->2_10_10_10 resolve.
+REXCVAR_DEFINE_BOOL(asura_renut_view_sync_32bpp, true, "Banjo/Renut",
+                    "From asura-nx: every pair of 32bpp EDRAM views (8_8_8_8, 2_10_10_10, 2_10_10_10_FLOAT) carried into "
+                    "the view read next, at resolves and before draws. Fixes 36->06 view loss on Switch")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+inline bool AsuraViewSync32bppOn() {
+  static const bool on = REXCVAR_GET(asura_renut_view_sync_32bpp);
+  return on;
+}
+REXCVAR_DEFINE_BOOL(gears_fused_fp10_resolve, true, "Banjo/Renut",
+                    "From gears-nx (2026-11-20): resolve of a 2_10_10_10 view whose 7e3 view was drawn after it "
+                    "encodes the 7e3 words straight into the resolve destination in one draw")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+inline bool GearsFusedFp10On() {
+  static const bool on = REXCVAR_GET(gears_fused_fp10_resolve);
+  return on;
+}
+REXCVAR_DEFINE_BOOL(renut_restore_zcull_drop, true, "Banjo/Renut",
+                    "deko3d (port 426): invalidate Zcull after EDRAM depth restore pixel shader draws")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_clear_split_small_depth, true, "Renut",
+                    "Port 465: split clears when the depth target is smaller than the colour target")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_handover_quarantine, true, "Renut",
+                    "Port 466: draw resolves of a target that lost a handed-over resolve for the rest of the run")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(renut_handover_seed_dest, true, "Renut",
+                    "Port 466: draw the first colour resolve into a new destination before allowing handover")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_renut_fetch_cache, true, "Banjo/Enhancements",
                     "Renut's renderer (2026-10-27, the copies): the guest buffers vertex shaders fetch by address "
                     "(bone and instance data, about 3 MB a frame in the city, copied from guest memory at every kick "
@@ -2657,6 +2686,20 @@ bool BindTargets(const Targets &t, bool depth_writes = true, u32 color_write_mas
     g_bound.framebuffer = framebuffer;
   }
   return true;
+}
+
+void SyncColorViewLocked(HostSurface *surface);
+void SyncColorViewBeforeDrawLocked(const Targets &t, u32 color_mask) {
+  if (!t.color_count || !color_mask)
+    return;
+  for (u32 i = 0; i < t.color_count; ++i) {
+    HostSurface *target = t.colors[i];
+    if (!target || target->depth || !((color_mask >> (4 * i)) & 0xF))
+      continue;
+    if (g_blur_color_write_last <= target->write_seq)
+      continue;
+    SyncColorViewLocked(target);
+  }
 }
 
 // blur-nx (2026-11-11, port 76; its key 220: blur_renut_edram_inherit): before a draw that keeps part of a colour target (a
@@ -12470,6 +12513,8 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
       (gpu_profile::Timed() && !banjo::renut_gpu::DiagGpuShadersOn())) {
     // blur-nx (2026-11-11, port 76; its key 220: blur_renut_edram_inherit): what other views wrote over a target this
     // draw keeps in part.
+    if (AsuraViewSync32bppOn()) [[unlikely]]
+      SyncColorViewBeforeDrawLocked(targets, f.kp_hot.color_mask);
     InheritEdramBeforeDrawLocked(targets, f.kp_hot.color_mask, f.kp ? f.kp->blend_control : nullptr);
     if (!BindTargets(targets, fast_depth_writes, f.kp_hot.color_mask))
       return -1;
@@ -12567,6 +12612,8 @@ int FastDrawLocked(const u8 *device_state, const DrawCall &call, const ReplayCon
       targets.colors[i]->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
       targets.colors[i]->blur_draw_seq = g_surface_write_seq;  // blur-nx (2026-11-10, port 76; its key 216)
       g_blur_color_write_last = g_surface_write_seq;  // blur-nx (2026-11-11, port 76; its key 220)
+      if (AsuraViewSync32bppOn()) [[unlikely]]
+        targets.colors[i]->synced_view = nullptr;
     }
   if (targets.depth) {
     const u32 dc = f.kp_hot.depth_control;
@@ -13466,6 +13513,11 @@ bool SasrtCarryResolveContentLocked(HostTexture *from, HostTexture *to) {
   g_bound.viewport_set = false;
   return true;
 }
+
+namespace native {
+extern bool g_occlusion_query_open;  // port 395 (Gears-NX): d3d/hooks/state.cpp, renut_occlusion_real
+}
+
 bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayConstants *replay) {
   ::renut::gpu::census::Scope census_scope(::renut::gpu::census::kDrawState);  // blur-nx (2026-11-17)
   if (!g_ds_keys_ready) [[unlikely]]  // blur-nx (2026-11-17, audit #24)
@@ -13477,7 +13529,7 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
   }
   // sasrt-nx (2026-11-08, sasrt_gpu_skip_inert_draws): before the fast path and the targets (SasrtInertDrawLocked). The
   // chain's next draw then finds no kept state of this one (its sequence number is not the last kept + 1): the full path.
-  if (sasrt::gpu_round::On(sasrt::gpu_round::kInertDraws)) {
+  if (sasrt::gpu_round::On(sasrt::gpu_round::kInertDraws) && !native::g_occlusion_query_open) {
     const GuestDevice inert_device(device_state);
     const u32 dc = inert_device.valid() ? u32(inert_device.dev().m_ControlPacket.DepthControl) : 6u;
     if ((dc & 6) != 6 && SasrtInertDrawLocked(device_state)) [[unlikely]] {
@@ -14615,6 +14667,8 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
     CarryEdramBeforeDrawLocked(targets);
   // blur-nx (2026-11-11, port 76; its key 220: blur_renut_edram_inherit): what other views wrote over a target this draw
   // keeps in part.
+  if (pipeline && AsuraViewSync32bppOn()) [[unlikely]]
+    SyncColorViewBeforeDrawLocked(targets, key.color_mask);
   if (pipeline)
     InheritEdramBeforeDrawLocked(targets, key.color_mask, key.blend_control);
   if ((!pipeline || !BindTargets(targets, draw_depth_writes, key.color_mask)) && ++g_dropped_draws[kDropPipeline])
@@ -14796,6 +14850,8 @@ bool DrawStateLocked(const u8 *device_state, const DrawCall &call, const ReplayC
       targets.colors[i]->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
       targets.colors[i]->blur_draw_seq = g_surface_write_seq;  // blur-nx (2026-11-10, port 76; its key 216)
       g_blur_color_write_last = g_surface_write_seq;  // blur-nx (2026-11-11, port 76; its key 220)
+      if (AsuraViewSync32bppOn()) [[unlikely]]
+        targets.colors[i]->synced_view = nullptr;
     }
   if (targets.depth) {
     const u32 dc = key.depth_control;
@@ -15752,7 +15808,11 @@ void ClearTargets(const Targets &t, u32 flags, const plume::RenderRect &rect, co
     return;
   // banjo-nx (2026-10-21, internal resolution): colour and depth targets of different scales (the HUD's UI target with
   // the scene's depth, the post-processing buffers at 1x with it) cleared one at a time, each at its own scale.
-  if (t.depth && t.color_count && t.depth->scale != t.scale) {
+  // Port 465 (renut_clear_split_small_depth): also split when depth target is smaller than colour target.
+  static const bool split_small_depth = REXCVAR_GET(renut_clear_split_small_depth);
+  if (t.depth && t.color_count &&
+      (t.depth->scale != t.scale ||
+       (split_small_depth && (t.depth->width < t.width || t.depth->height < t.height)))) {
     Targets colors = t;
     colors.depth = nullptr;
     if (flags & 0xF)
@@ -15834,6 +15894,8 @@ void ClearTargets(const Targets &t, u32 flags, const plume::RenderRect &rect, co
     NoteSiblingClear(*c, host_rect);  // vivapinata-nx (2026-11-11, vivapinata_resolve_from_sibling)
     c->write_seq = ++g_surface_write_seq;  // sasrt-nx: the EDRAM depth restore
     g_blur_color_write_last = c->write_seq;  // blur-nx (2026-11-11, port 76; its key 220)
+    if (AsuraViewSync32bppOn()) [[unlikely]]
+      c->synced_view = nullptr;
     if (EdramCarryOn()) [[unlikely]]
       NoteEdramCarryClearLocked(c);  // port 179 (from fnxf_xiii; banjo_renut_edram_carry)
     g_clears_whole += is_whole;
@@ -16108,6 +16170,10 @@ void UnhandLocked(HostTexture &d) {
   std::erase(g_handed, &d);
 }
 
+struct HandOverSafety {
+  uint64_t quarantined_targets = 0, drawn_quarantined = 0, drawn_seeding = 0;
+} g_hos;
+
 // Draws the resolve left out into the destination's own targets, from where its content is.
 bool MaterialiseLocked(HostTexture &d, bool words) {
   ++g_texture_epoch;
@@ -16119,11 +16185,23 @@ bool MaterialiseLocked(HostTexture &d, bool words) {
     UnhandLocked(d);
     if (same && DrawHandedResolveLocked(source, d, src, words)) {
       d.words_current = words;
+      d.handover_seeded = d.handover_seeded || d.handed_color;
       CountHanded(d, 3);
       CountHanded(d, g_materialise_cause);  // banjo-nx (2026-10-28, diagnostic)
       return true;
     }
     CountHanded(d, 5);
+    if (source->handover_lost++ == 0) {
+      static const bool quarantine = REXCVAR_GET(renut_handover_quarantine);
+      if (quarantine) {
+        ++g_hos.quarantined_targets;
+        static u32 logged = 0;
+        if (LogLimited(logged, 16))
+          RGPU_WARN("[renut] hand-over safety (port 466): target {:08X} {}x{} base {:03X} lost a {} resolve; its "
+                    "resolves are drawn from now on", source->guest_va, source->width, source->height,
+                    u32(source->color_info_word) & 0xFFF, d.handed_color ? "colour" : "depth");
+      }
+    }
     return false;
   }
   if (!d.held || !d.held_current)
@@ -16143,6 +16221,7 @@ bool MaterialiseLocked(HostTexture &d, bool words) {
   SwapDepthImageLocked(image, *d.held);
   if (ok) {
     d.words_current = words;
+    d.handover_seeded = d.handover_seeded || d.handed_color;
     CountHanded(d, 3);
     CountHanded(d, 4);
   } else {
@@ -16192,13 +16271,23 @@ bool HandOverResolveLocked(HostSurface *s, HostTexture *d, const ClearRect &src,
                            bool words) {
   const bool whole = src.x1 == 0 && src.y1 == 0 && src.x2 == int32_t(s->width) && src.y2 == int32_t(s->height) &&
                      dest_x == 0 && dest_y == 0;
-  const bool kind_on = s->depth ? banjo::renut_gpu::DepthHandOverOn() && !words
+  bool kind_on = s->depth ? banjo::renut_gpu::DepthHandOverOn() && !words
                                 : banjo::renut_gpu::ColorHandOverOn() &&
                                       (!banjo::renut_gpu::SmaaOn() ||  // sasrt-nx (2026-11-08, sasrt_gpu_handover_with_smaa)
                                        sasrt::gpu_round::On(sasrt::gpu_round::kHandoverSmaa)) &&
                                       ResolveCopyPossible(s, d) &&
                                       !(s->sasrt_fixed16 && banjo::renut_gpu::Fixed16ClampOn()) &&  // its resolve clamps
                                       !detail::ReadbackDestination(d);  // the CPU reads it (sasrt_renut_resolve_readback)
+  if (kind_on) {
+    static const bool quarantine = REXCVAR_GET(renut_handover_quarantine), seed = REXCVAR_GET(renut_handover_seed_dest);
+    if (quarantine && s->handover_lost) [[unlikely]] {
+      kind_on = false;
+      ++g_hos.drawn_quarantined;
+    } else if (seed && !s->depth && !d->handover_seeded) [[unlikely]] {
+      kind_on = false;
+      ++g_hos.drawn_seeding;
+    }
+  }
   bool can = IsDeko3D() && kind_on && whole && s->texture &&
              s->samples == plume::RenderSampleCount::COUNT_1 && d->width == s->width &&
              d->height == s->height && d->scale == s->scale && d->alloc_width == s->scale.Size(s->width) &&
@@ -16465,6 +16554,10 @@ bool RestoreDepthFromColorLocked(HostSurface *depth, HostSurface *color) {
   push.param0 = GpuTextureFormat(depth->format_word & 0x3F) == GpuTextureFormat::Fmt24_8_Float ? 1.0f : 0.0f;
   cmd->setGraphicsPushConstants(0, &push, 0, sizeof(push));
   cmd->drawInstanced(3, 1, 0, 0);
+  // Port 426 (renut_restore_zcull_drop): EDRAM depth restore wrote depth via pixel shader, invalidating Zcull.
+  static const bool zcull_drop = REXCVAR_GET(renut_restore_zcull_drop);
+  if (zcull_drop && IsDeko3D())
+    banjo::renut_gpu::record::InvalidateZcull(cmd);
   ++depth->writes;
   depth->write_seq = ++g_surface_write_seq;
   // The draw path binds its own layout, pipeline, targets and viewport again.
@@ -16748,7 +16841,7 @@ namespace {
 // after it. On the console both are the same memory; here each host format has its own target (surfaces.cpp, TargetKey). Halo
 // 3's last pass draws to a 2_10_10_10_FLOAT view and resolves through a 2_10_10_10 one, which was the black frame: the resolve
 // read a target nothing had drawn to. The floats are encoded into it as the console stores them. Other pairs are reported once.
-void SyncColorViewLocked(HostSurface *surface) {
+void SyncColorViewHalo3Locked(HostSurface *surface) {
   static std::vector<HostSurface *> aliases;
   ColorAliasesLocked(surface, aliases);
   HostSurface *latest = nullptr;
@@ -16832,6 +16925,235 @@ void SyncColorViewLocked(HostSurface *surface) {
   g_bound.pipeline = nullptr;
   g_bound.layout = false;
   g_bound.viewport_set = false;
+}
+
+// asura-nx (v1.0.0; asura_renut_view_sync_32bpp): carry every 32bpp EDRAM view pair (8_8_8_8, 2_10_10_10, 7e3)
+// ordered by write_seq, preserving latest->write_seq so 3-view chains do not ping-pong.
+void SyncColorView32bppLocked(HostSurface *surface) {
+  if (!surface || surface->depth)
+    return;
+  static std::vector<HostSurface *> aliases;
+  ColorAliasesLocked(surface, aliases);
+  HostSurface *latest = nullptr;
+  for (HostSurface *alias : aliases) {
+    if (alias->write_seq > surface->write_seq && (!latest || alias->write_seq > latest->write_seq))
+      latest = alias;
+  }
+  if (!latest || (surface->synced_view == latest && surface->synced_writes == latest->writes))
+    return;
+  auto edram_kind = [](const HostSurface *hs) -> int {
+    const u32 cf = (u32(hs->color_info_word) >> 16) & 0xF;
+    if (cf == 0 || cf == 1)
+      return 0;  // 8_8_8_8 / 8_8_8_8_GAMMA
+    if (cf == 2 || cf == 10)
+      return 2;  // 2_10_10_10 / 2_10_10_10_AS_16_16_16_16
+    if (cf == 3 || cf == 12)
+      return 3;  // 2_10_10_10_FLOAT / 2_10_10_10_FLOAT_AS_16_16_16_16
+    return -1;
+  };
+  const int src_kind = edram_kind(latest);
+  const int dst_kind = edram_kind(surface);
+  auto &s = State();
+  plume::RenderShader *ps = nullptr;
+  std::unordered_map<uint32_t, std::unique_ptr<plume::RenderPipeline>> *pmap = nullptr;
+  const char *pname = "renut view fp10";
+  float p0 = 0.0f;
+  float p1 = 1.0f;
+  if (latest->samples == plume::RenderSampleCount::COUNT_1 &&
+      surface->samples == plume::RenderSampleCount::COUNT_1 &&
+      src_kind >= 0 && dst_kind >= 0 && src_kind != dst_kind) {
+    const float bias_scale = banjo::renut_gpu::TargetBiasRgbOn()
+                                 ? 1.0f
+                                 : std::ldexp(1.0f, int32_t(latest->color_info_word << 6) >> 26);
+    if (src_kind == 3 && dst_kind == 2 && s.view_fp10_encode_ps) {
+      ps = s.view_fp10_encode_ps.get();
+      pmap = &s.view_fp10_encode_pipelines;
+      pname = "renut view fp10 encode";
+      p0 = bias_scale;
+    } else if (s.view_fp10_decode_ps) {
+      ps = s.view_fp10_decode_ps.get();
+      pmap = &s.view_fp10_decode_pipelines;
+      pname = "renut view fp10 decode";
+      if (src_kind == 2 && dst_kind == 3) {
+        p0 = 0.0f;
+      } else if (src_kind == 0 && dst_kind == 3) {
+        p0 = 1.0f;
+      } else if (src_kind == 0 && dst_kind == 2) {
+        p0 = 2.0f;
+      } else if (src_kind == 2 && dst_kind == 0) {
+        p0 = 3.0f;
+      } else if (src_kind == 3 && dst_kind == 0) {
+        p0 = 4.0f;
+        p1 = bias_scale;
+      } else {
+        ps = nullptr;
+      }
+    }
+  }
+  if (!ps) {
+    static uint32_t logged = 0;
+    if (LogLimited(logged, 8))
+      RGPU_WARN("Resolve through a view of format {:02X} of EDRAM last drawn as {:02X}: its pixels are not carried over",
+                surface->format_word & 0x3F, latest->format_word & 0x3F);
+    return;
+  }
+  if (surface->handed)
+    DepthHandOverBeforeBindLocked(surface, nullptr, 0);
+  const uint32_t source_slot = SurfaceSampleSlotLocked(latest);
+  if (source_slot == kInvalidDescriptor)
+    return;
+  auto &pipeline = (*pmap)[uint32_t(surface->format)];
+  if (!pipeline) {
+    plume::RenderGraphicsPipelineDesc desc;
+    desc.pipelineLayout = s.utility_layout.get();
+    desc.vertexShader = s.present_vs.get();
+    desc.pixelShader = ps;
+    desc.primitiveTopology = plume::RenderPrimitiveTopology::TRIANGLE_LIST;
+    desc.cullMode = plume::RenderCullMode::NONE;
+    desc.renderTargetCount = 1;
+    desc.renderTargetFormat[0] = surface->format;
+    desc.renderTargetBlend[0] = plume::RenderBlendDesc::Copy();
+    desc.depthTargetFormat = plume::RenderFormat::UNKNOWN;
+    pipeline = s.device->createGraphicsPipeline(desc);
+    if (!pipeline)
+      return;
+    pipeline->setName(pname);
+  }
+  HostSurface *const colors[] = {surface};
+  plume::RenderFramebuffer *framebuffer = GetFramebufferLocked(colors, 1, nullptr);
+  if (!framebuffer)
+    return;
+  const int32_t width = int32_t(surface->scale.Size(std::min(surface->width, latest->width)));
+  const int32_t height = int32_t(surface->scale.Size(std::min(surface->height, latest->height)));
+  plume::RenderCommandList *cmd = s.command_list;
+  TransitionSurfaceLocked(latest, plume::RenderTextureLayout::SHADER_READ);
+  TransitionSurfaceLocked(surface, plume::RenderTextureLayout::COLOR_WRITE);
+  cmd->setFramebuffer(framebuffer);
+  cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(surface->scale.Size(surface->width)),
+                                          float(surface->scale.Size(surface->height))));
+  cmd->setScissors(plume::RenderRect(0, 0, width, height));
+  cmd->setGraphicsPipelineLayout(s.utility_layout.get());
+  cmd->setPipeline(pipeline.get());
+  cmd->setGraphicsDescriptorSet(s.texture_set.get(), 0);
+  cmd->setGraphicsDescriptorSet(s.sampler_set.get(), 1);
+  UtilityPush push{};
+  push.scale[0] = push.scale[1] = 1.0f;
+  push.texture_index = source_slot;
+  push.sampler_index = kPointClampSamplerSlot;
+  push.param0 = p0;
+  push.param1 = p1;
+  cmd->setGraphicsPushConstants(0, &push, 0, sizeof(push));
+  cmd->drawInstanced(3, 1, 0, 0);
+  ++surface->writes;
+  surface->write_seq = latest->write_seq;
+  surface->synced_view = latest;
+  surface->synced_writes = latest->writes;
+  static uint32_t sync_logged = 0;
+  if (LogLimited(sync_logged, 16))
+    RGPU_INFO("[renut] SyncColorView: {}x{} EDRAM fmt {} ({:02X}) -> {} ({:02X})",
+              surface->width, surface->height, src_kind, latest->format_word & 0x3F,
+              dst_kind, surface->format_word & 0x3F);
+  g_bound.framebuffer = nullptr;
+  g_bound.pipeline = nullptr;
+  g_bound.layout = false;
+  g_bound.viewport_set = false;
+}
+
+void SyncColorViewLocked(HostSurface *surface) {
+  if (AsuraViewSync32bppOn()) [[unlikely]]
+    SyncColorView32bppLocked(surface);
+  else
+    SyncColorViewHalo3Locked(surface);
+}
+
+HostSurface *FusedEncodeSourceLocked(HostSurface *surface, const HostTexture *dest, int exp_bias, uint32_t dest_level,
+                                     uint32_t dest_slice) {
+  auto &s = State();
+  (void)exp_bias;
+  if (!GearsFusedFp10On() || dest_level != 0 || dest_slice != 0 || !s.view_fp10_encode_ps || !dest || !dest->texture ||
+      !dest->render_target || dest->dimension != TextureDimension::Tex2D || dest->stacked || surface->handed ||
+      surface->samples != plume::RenderSampleCount::COUNT_1)
+    return nullptr;
+  static std::vector<HostSurface *> aliases;
+  ColorAliasesLocked(surface, aliases);
+  HostSurface *latest = nullptr;
+  for (HostSurface *alias : aliases) {
+    if (alias->write_seq > surface->write_seq && (!latest || alias->write_seq > latest->write_seq))
+      latest = alias;
+  }
+  if (!latest || (surface->synced_view == latest && surface->synced_writes == latest->writes))
+    return nullptr;
+  constexpr u32 kFormat2_10_10_10_Float_Edram = 0x3F, kFormat2_10_10_10_As_16 = 0x36;
+  if ((latest->format_word & 0x3F) != kFormat2_10_10_10_Float_Edram ||
+      (surface->format_word & 0x3F) != kFormat2_10_10_10_As_16 ||
+      latest->samples != plume::RenderSampleCount::COUNT_1 || latest->scale.Factor() != surface->scale.Factor() ||
+      latest->width < surface->width || latest->height < surface->height)
+    return nullptr;
+  return latest;
+}
+
+bool DrawFusedEncodeResolveLocked(HostSurface *latest, HostTexture *dest, const plume::RenderRect &rect, uint32_t host_x,
+                                  uint32_t host_y, float exp_scale) {
+  auto &s = State();
+  const uint32_t source_slot = SurfaceSampleSlotLocked(latest);
+  if (source_slot == kInvalidDescriptor)
+    return false;
+  auto &pipeline = s.view_fp10_encode_pipelines[uint32_t(dest->host_format)];
+  if (!pipeline) {
+    plume::RenderGraphicsPipelineDesc desc;
+    desc.pipelineLayout = s.utility_layout.get();
+    desc.vertexShader = s.present_vs.get();
+    desc.pixelShader = s.view_fp10_encode_ps.get();
+    desc.primitiveTopology = plume::RenderPrimitiveTopology::TRIANGLE_LIST;
+    desc.cullMode = plume::RenderCullMode::NONE;
+    desc.renderTargetCount = 1;
+    desc.renderTargetFormat[0] = dest->host_format;
+    desc.renderTargetBlend[0] = plume::RenderBlendDesc::Copy();
+    desc.depthTargetFormat = plume::RenderFormat::UNKNOWN;
+    pipeline = s.device->createGraphicsPipeline(desc);
+    if (!pipeline)
+      return false;
+    pipeline->setName("renut view fp10 encode");
+  }
+  if (!dest->copy_framebuffer) {
+    const plume::RenderTexture *targets[] = {dest->texture.get()};
+    dest->copy_framebuffer = s.device->createFramebuffer(plume::RenderFramebufferDesc(targets, 1));
+    if (!dest->copy_framebuffer)
+      return false;
+  }
+  plume::RenderCommandList *cmd = s.command_list;
+  TransitionSurfaceLocked(latest, plume::RenderTextureLayout::SHADER_READ);
+  TransitionTextureLocked(dest, plume::RenderTextureLayout::COLOR_WRITE);
+  cmd->setFramebuffer(dest->copy_framebuffer.get());
+  cmd->setViewports(plume::RenderViewport(0.0f, 0.0f, float(dest->alloc_width), float(dest->alloc_height)));
+  cmd->setScissors(plume::RenderRect(int32_t(host_x), int32_t(host_y), int32_t(host_x) + (rect.right - rect.left),
+                                     int32_t(host_y) + (rect.bottom - rect.top)));
+  cmd->setGraphicsPipelineLayout(s.utility_layout.get());
+  cmd->setPipeline(pipeline.get());
+  cmd->setGraphicsDescriptorSet(s.texture_set.get(), 0);
+  cmd->setGraphicsDescriptorSet(s.sampler_set.get(), 1);
+  UtilityPush push{};
+  push.scale[0] = exp_scale;
+  push.scale[1] = 1.0f;
+  push.translate[0] = float(rect.left - int32_t(host_x));
+  push.translate[1] = float(rect.top - int32_t(host_y));
+  push.texture_index = source_slot;
+  push.sampler_index = kPointClampSamplerSlot;
+  push.param0 = banjo::renut_gpu::TargetBiasRgbOn() ? 1.0f : std::ldexp(1.0f, int32_t(latest->color_info_word << 6) >> 26);
+  cmd->setGraphicsPushConstants(0, &push, 0, sizeof(push));
+  cmd->drawInstanced(3, 1, 0, 0);
+  banjo::renut_gpu::CountDrawnResolve();
+  {
+    static uint32_t logged = 0;
+    if (LogLimited(logged, 4))
+      RGPU_INFO("[gears] biased resolve of the 2_10_10_10 view encoded straight from its 7e3 view ({}x{}, times {}; "
+                "gears_fused_fp10_resolve)", rect.right - rect.left, rect.bottom - rect.top, exp_scale);
+  }
+  g_bound.framebuffer = nullptr;
+  g_bound.pipeline = nullptr;
+  g_bound.layout = false;
+  g_bound.viewport_set = false;
+  return true;
 }
 
 plume::RenderRect ClampRect(const ClearRect *rect, uint32_t width, uint32_t height) {
@@ -17350,13 +17672,21 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
                })) {
       if (g_frame_diag.active) [[unlikely]]
         ++g_frame_diag.resolves;
-      SyncColorViewLocked(surface);  // halo3-nx (2026-11-03)
+      HostSurface *fused_from =
+          FusedEncodeSourceLocked(surface, dest, banjo::renut_gpu::ResolveExpBiasOn() ? int(int32_t(flags) >> 26) : 0,
+                                  dest_level, dest_slice);
+      if (!fused_from)
+        SyncColorViewLocked(surface);  // halo3-nx (2026-11-03)
       ClearRect src;
       // A volume's slices are depth; stacked textures and cubes have layers.
       const bool volume = dest->dimension == TextureDimension::Tex3D && !dest->stacked;
       const uint32_t slice = volume ? 0 : dest_slice;
       const uint32_t z = volume ? dest_slice : 0;
       const bool fits = fit(dest, src);
+      if (fused_from && !fits) {
+        fused_from = nullptr;
+        SyncColorViewLocked(surface);
+      }
       // sasrt-nx (2026-11-08, sasrt_gpu_diag_export_order): R<target w>x<h>f<host format>[<rect>]><texture w>x<h>f<host
       // format, guest format>@<x>,<y> (l: a level or slice; x: ResolveCopyPossible says no; s: stacked or not 2D)
       if (SasrtOrderEvery() > 0 && g_sasrt_order.on && fits) [[unlikely]]
@@ -17373,6 +17703,12 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
       uint64_t sig = fits ? ResolveSignature(surface, src, dest_x, dest_y, dest_level, dest_slice) : 0;
       if (sig && exp_bias)
         sig ^= (uint64_t(uint32_t(exp_bias) & 63u) + 1u) * 0x9E3779B97F4A7C15ull;  // a biased resolve is another one
+      if (sig && fused_from) {
+        sig ^= (uint64_t(fused_from->generation) * 0xC2B2AE3D27D4EB4Full) ^
+               (uint64_t(fused_from->writes) * 0x165667B19E3779F9ull) ^ 0x5851F42D4C957F2Dull;
+        if (!sig)
+          sig = 1;
+      }
       // blur-nx (2026-11-17, the menu backdrop): a resolve the sample grid draws (below) reads the grid's target, not the
       // view, which the game never draws into (its writes and image never change). Its signature takes the grid target's
       // image, writes and last draw too: with the view's alone, banjo_renut_resolve_skip kept the first resolve for good.
@@ -17389,7 +17725,7 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
       if (fits && banjo::renut_gpu::ResolveSkipOn() && dest->resolve_signature == sig) {
         // banjo-nx (2026-10-19, banjo_renut_resolve_skip): the same resolve of an unchanged source is in dest already.
         banjo::renut_gpu::CountSkippedResolve(false);
-      } else if (fits && slice == 0 && z == 0 && dest_level == 0 && exp_bias == 0 && !dest->has_stacked_alias &&
+      } else if (fits && slice == 0 && z == 0 && dest_level == 0 && exp_bias == 0 && !fused_from && !dest->has_stacked_alias &&
                  HandOverResolveLocked(surface, dest, src, dest_x, dest_y, false)) {
         // kameo-nx (2026-11-03, banjo_deko3d_color_handover): left in the target's image; the target stays bound
         // (banjo_deko3d_resolve_keeps_target): nothing was drawn and no target changed.
@@ -17439,7 +17775,7 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
         // cannot scale): a single-sampled source straight from its view, a multisampled one through a staging image of its
         // own format (resolved whole by the API).
         uint32_t biased_slot = kInvalidDescriptor;
-        if (exp_bias != 0 && !grid_alias && slice == 0 && z == 0 && dest_level == 0) {
+        if (exp_bias != 0 && !grid_alias && !fused_from && slice == 0 && z == 0 && dest_level == 0) {
           if (!multisampled) {
             biased_slot = SurfaceSampleSlotLocked(surface);
             if (biased_slot != kInvalidDescriptor)
@@ -17462,7 +17798,9 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
                       surface->width, surface->height, exp_bias, exp_scale,
                       grid_alias || biased_slot != kInvalidDescriptor ? "" : ": not drawable here, copied without it");
         }
-        if (grid_alias && DrawSampleGridResolveLocked(grid_alias, dest, rect, host_x, host_y, grid_x, 2u, exp_scale)) {
+        if (fused_from && DrawFusedEncodeResolveLocked(fused_from, dest, rect, host_x, host_y, exp_scale)) {
+          // gears-nx (2026-11-20, gears_fused_fp10_resolve): 7e3 encoded straight into dest.
+        } else if (grid_alias && DrawSampleGridResolveLocked(grid_alias, dest, rect, host_x, host_y, grid_x, 2u, exp_scale)) {
           static uint32_t logged = 0;
           if (logged++ < 4)
             RGPU_INFO("[renut] resolve of a {}x{} {}x view drawn from the {}x{} target of its sample grid "
@@ -17606,6 +17944,7 @@ void ResolveTargetsLocked(const u32 *targets, u32 flags, const ClearRect *source
               host_y, z, &box);
         }
         TransitionTextureLocked(dest, plume::RenderTextureLayout::SHADER_READ);
+        dest->handover_seeded = true;  // Port 466
         NoteColorResolveWrittenLocked(*dest);
         detail::QueueResolveReadbackLocked(s, dest, slice, z, dest_level);  // sasrt-nx (2026-10-30)
         if (dest->extra_levels && LazyResolveMipsOn()) {

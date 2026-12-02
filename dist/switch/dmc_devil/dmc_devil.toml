@@ -29,6 +29,19 @@ input_menu_combo = "PLUS+MINUS"
 blur_renut_wipe_overwritten = true
 banjo_renut_kick_reuse = false
 rr6_frames_ahead = 0
+banjo_deko3d_background_compile_share = 50
+renut_occlusion_real = true
+asura_renut_view_sync_32bpp = true
+gears_fused_fp10_resolve = true
+ssasr_present_uncompressed = true
+renut_dksh_unlocked_reads = true
+renut_restore_zcull_drop = true
+ssasr_code_blocks_data = true
+heap_used_bitmap = true
+xma_set_loop_data_exact = true
+renut_clear_split_small_depth = true
+renut_handover_quarantine = true
+renut_handover_seed_dest = true
 
 # Release Logging & Monitor (all OFF by default for stutter-free gameplay; toggle FPS / Profiler in + / - menu)
 log_level = "warn"

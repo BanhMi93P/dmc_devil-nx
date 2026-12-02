@@ -153,6 +153,8 @@ struct HostSurface {
   // DmC #7: track whether stencil was modified by any draw/clear after ClearTargets.
   uint32_t stencil_writes = 0;
   uint32_t clear_stencil_value = 0;
+  // Port 466 (renut_handover_quarantine): how many handed-over resolves this target lost.
+  uint32_t handover_lost = 0;
 
   // gpu_profile labels of draws with it as the first target: color only,
   // color with depth, depth only. Made on first use.

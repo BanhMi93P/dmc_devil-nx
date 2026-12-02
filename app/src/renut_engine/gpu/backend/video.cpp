@@ -39,6 +39,7 @@
 #include "renut_engine/gpu/banjo_renut_tuning.h"
 #include "renut_engine/gpu/banjo_renut_record.h"  // banjo-nx (package 28b): banjo_renut_record_worker
 #include "renut_engine/gpu/render/surfaces.h"  // banjo-nx (2026-10-28): NoteGpuFrameForDynamicResolution
+#include "renut_engine/gpu/render/textures.h"  // dmc_devil-nx: ReclaimUploadMemoryLocked
 #include <rex/frame_latency.h>  // banjo-nx (2026-10-20): the latency probe's "input -> GPU done"
 #include <rex/cvar.h>  // sa2-nx (2026-10-20): pacman_renut_double_buffer
 #if defined(PLUME_DEKO3D)
@@ -60,6 +61,7 @@
 #include "host_shaders/texture_mip_ps.spirv.h"
 #include "host_shaders/resolve_copy_ps.spirv.h"
 #include "host_shaders/view_fp10_encode_ps.spirv.h"  // halo3-nx
+#include "host_shaders/view_fp10_decode_ps.spirv.h"  // gears-nx / asura-nx
 #include "host_shaders/sample_grid_resolve_ps.spirv.h"  // blur-nx (port 76)
 #include "host_shaders/edram_inherit_ps.spirv.h"  // blur-nx (port 76)
 #include "host_shaders/edram_inherit_src_ms_ps.spirv.h"  // blur-nx (port 76)
@@ -81,6 +83,7 @@
 #include "host_shaders/texture_mip_ps.deko3d.h"
 #include "host_shaders/resolve_copy_ps.deko3d.h"
 #include "host_shaders/view_fp10_encode_ps.deko3d.h"  // halo3-nx
+#include "host_shaders/view_fp10_decode_ps.deko3d.h"  // gears-nx / asura-nx
 #include "host_shaders/sample_grid_resolve_ps.deko3d.h"  // blur-nx (port 76)
 #include "host_shaders/edram_inherit_ps.deko3d.h"  // blur-nx (port 76)
 #include "host_shaders/edram_inherit_src_ms_ps.deko3d.h"  // blur-nx (port 76)
@@ -103,6 +106,7 @@
 #include "host_shaders/texture_mip_ps.dxil.h"
 #include "host_shaders/resolve_copy_ps.dxil.h"
 #include "host_shaders/view_fp10_encode_ps.dxil.h"  // halo3-nx
+#include "host_shaders/view_fp10_decode_ps.dxil.h"  // gears-nx / asura-nx
 #include "host_shaders/sample_grid_resolve_ps.dxil.h"  // blur-nx (port 76)
 #include "host_shaders/edram_inherit_ps.dxil.h"  // blur-nx (port 76)
 #include "host_shaders/edram_inherit_src_ms_ps.dxil.h"  // blur-nx (port 76)
@@ -349,6 +353,7 @@ bool BuildDepthResolvePipelines(VideoState &s) {
   s.resolve_copy_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(resolve_copy_ps), "resolve_copy_ps");
   // halo3-nx (2026-11-03): one EDRAM view read through another (SyncColorViewLocked).
   s.view_fp10_encode_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(view_fp10_encode_ps), "view_fp10_encode_ps");
+  s.view_fp10_decode_ps = CreateHostShader(s.device.get(), RENUT_HOST_SHADER(view_fp10_decode_ps), "view_fp10_decode_ps");
   // blur-nx (2026-11-10, port 76; its key 216: blur_renut_sample_grid_resolve): a multisampled view resolved from its
   // sample grid's 1x target. Optional: without it the view's own target is resolved.
   s.sample_grid_resolve_ps =
@@ -1209,6 +1214,7 @@ bool Video::CreateHostDevice() {
     if (!s.uploads[i].Init(s.device.get(), i == 0 ? "upload ring 0" : "upload ring 1", UsesVulkanBindings(),
                            banjo::renut_gpu::UploadCached()))
       return false;
+    s.uploads[i].SetReclaimCallback([] { ReclaimUploadMemoryLocked(); });
     if (s.device->getCapabilities().queryPools)
       s.timestamps[i] = s.device->createQueryPool(2 * VideoState::kTimedLists);
   }

@@ -63,7 +63,7 @@ struct Segment {
 struct Args {
   u32 process;
   u32 count;
-  Segment seg[2];
+  Segment seg[4];  // ssasr-nx (2026-11-27, port 387): also relocated read-only part and data/bss
 };
 static_assert(sizeof(Segment) == 40 && __builtin_offsetof(Args, seg) == 8, "kStub reads this layout");
 
@@ -141,7 +141,7 @@ const u32 kStub[] = {
     0xd4200000,  //  e0: brk #0x0
 };
 
-char g_status[220] = "[code blocks] did not run";
+char g_status[320] = "[code blocks] did not run";
 
 struct CodePage {
   void* heap;
@@ -185,28 +185,37 @@ u64 Blocks(u64 va, u64 size) {
   return hi > lo ? (hi - lo) / kBlock : 0;
 }
 
-bool TurnedOffInToml() {
+bool TomlSays(const char* key, const char* word) {
   if (__system_argc < 1 || !__system_argv || !__system_argv[0]) return false;
   const char* nro = __system_argv[0];
   const char* bar = strrchr(nro, '/');
   if (!bar) return false;
   char path[FS_MAX_PATH];
-  const int n = snprintf(path, sizeof(path), "%s%.*skatamari.toml", strchr(nro, ':') ? "" : "sdmc:",
-                         static_cast<int>(bar - nro + 1), nro);
-  if (n <= 0 || static_cast<size_t>(n) >= sizeof(path)) return false;
-  FILE* f = fopen(path, "r");
-  if (!f) return false;
-  bool off = false;
-  char line[256];
-  static const char kKey[] = "banjo_code_blocks";
-  while (fgets(line, sizeof(line), f)) {
-    const char* p = line;
-    while (*p == ' ' || *p == '\t') p++;
-    if (strncmp(p, kKey, sizeof(kKey) - 1) == 0 && strstr(p, "false")) off = true;
+  const size_t key_len = strlen(key);
+  static const char* const kTomls[] = {"dmc_devil.toml", "katamari.toml"};
+  for (const char* toml : kTomls) {
+    const int n = snprintf(path, sizeof(path), "%s%.*s%s", strchr(nro, ':') ? "" : "sdmc:",
+                           static_cast<int>(bar - nro + 1), nro, toml);
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(path)) continue;
+    FILE* f = fopen(path, "r");
+    if (!f) continue;
+    bool hit = false;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+      const char* p = line;
+      while (*p == ' ' || *p == '\t') p++;
+      if (strncmp(p, key, key_len) == 0 && (p[key_len] == ' ' || p[key_len] == '=' || p[key_len] == '\t') &&
+          strstr(p, word)) {
+        hit = true;
+      }
+    }
+    fclose(f);
+    return hit;
   }
-  fclose(f);
-  return off;
+  return false;
 }
+
+bool TurnedOffInToml(const char* key) { return TomlSays(key, "false"); }
 
 /*
  * No loader: the swap on two pages of its own, the normal path only. The refusals can't be tested here: Ryujinx accepted a
@@ -246,9 +255,9 @@ void SelfTest(Handle proc) {
   UnmapCodePage(proc, stub);
 }
 
-void Apply(Handle proc) {
+void Apply(Handle proc, bool with_data) {
   const u64 text_va = reinterpret_cast<u64>(&_start);
-  MemoryInfo text = {}, ro = {}, old = {};
+  MemoryInfo text = {}, ro = {}, old = {}, rw = {};
   u32 page_info = 0;
   const auto skip = [](const char* why, u64 value) {
     snprintf(g_status, sizeof(g_status), "[code blocks] left where it is: %s (0x%llX)", why,
@@ -264,7 +273,27 @@ void Apply(Handle proc) {
   if (R_FAILED(svcQueryMemory(&ro, &page_info, text_va + text.size)) || (ro.perm & Perm_Rw) != Perm_R) {
     return skip("the read-only data is not what was expected", ro.perm);
   }
-  const u64 total = text.size + ro.size;
+  const u64 after_ro = text_va + text.size + ro.size;
+  MemoryInfo relro = {};
+  bool have_relro = false;
+  if (with_data && R_SUCCEEDED(svcQueryMemory(&relro, &page_info, after_ro)) && relro.addr == after_ro &&
+      (relro.perm & Perm_Rw) == Perm_R &&
+      ((relro.type & 0xFF) == MemType_ModuleCodeMutable || (relro.type & 0xFF) == MemType_ModuleCodeStatic)) {
+    have_relro = true;
+  }
+  const u64 rw_at = after_ro + (have_relro ? relro.size : 0);
+  const u32 rw_type = (R_SUCCEEDED(svcQueryMemory(&rw, &page_info, rw_at)) ? rw.type : 0) & 0xFF;
+  char data_note[96] = "";
+  if (with_data && (rw.addr != rw_at || (rw.perm & Perm_Rw) != Perm_Rw ||
+                    (rw_type != MemType_ModuleCodeMutable && rw_type != MemType_ModuleCodeStatic))) {
+    snprintf(data_note, sizeof(data_note), "; data left: at 0x%llX (expected 0x%llX), perm %u, type 0x%X",
+             static_cast<unsigned long long>(rw.addr), static_cast<unsigned long long>(rw_at),
+             static_cast<unsigned>(rw.perm), static_cast<unsigned>(rw.type));
+    with_data = false;
+    have_relro = false;
+  }
+  u64 total = text.size + ro.size + (have_relro ? relro.size : 0);
+  const u64 total_all = total + (with_data ? rw.size : 0);
 
   /* The loader's copy: the start of the heap, with the permissions svcMapProcessCodeMemory leaves. */
   u64 heap_base = 0;
@@ -277,8 +306,25 @@ void Apply(Handle proc) {
    * The copy lines up with the code modulo 2 MB. Whole pages are lent to the kernel: the slack keeps the last one clear of
    * the next allocation's header, and the alignment keeps the first clear of this one's. Never freed.
    */
-  void* raw = memalign(kBlock, total + kBlock + kPage);
-  if (!raw) return skip("no memory for the copy", total);
+  const u64 sp = reinterpret_cast<u64>(__builtin_frame_address(0));
+  if (with_data && sp >= rw.addr && sp < rw.addr + rw.size) {
+    snprintf(data_note, sizeof(data_note), "; data left: the stack is in it (0x%llX)", static_cast<unsigned long long>(sp));
+    with_data = false;
+  }
+  u64 size_all = with_data ? total_all : total;
+  void* raw = memalign(kBlock, size_all + kBlock + kPage);
+  if (!raw && with_data) {
+    snprintf(data_note, sizeof(data_note), "; data left: no memory for its copy (%llu KB)",
+             static_cast<unsigned long long>(rw.size >> 10));
+    with_data = false;
+    if (have_relro) {
+      total -= relro.size;
+      have_relro = false;
+    }
+    size_all = total;
+    raw = memalign(kBlock, size_all + kBlock + kPage);
+  }
+  if (!raw) return skip("no memory for the copy", size_all);
   const u64 copy = reinterpret_cast<u64>(raw) + ((text_va - reinterpret_cast<u64>(raw)) & (kBlock - 1));
   memcpy(reinterpret_cast<void*>(copy), reinterpret_cast<const void*>(text_va), total);
   armDCacheFlush(reinterpret_cast<void*>(copy), total);
@@ -293,16 +339,33 @@ void Apply(Handle proc) {
   a.count = 2;
   a.seg[0] = {text_va, heap_base, copy, text.size, Perm_Rx};
   a.seg[1] = {text_va + text.size, heap_base + text.size, copy + text.size, ro.size, Perm_R};
+  if (have_relro) {
+    const u64 off = text.size + ro.size;
+    a.seg[a.count++] = {relro.addr, heap_base + off, copy + off, relro.size, Perm_R};
+  }
+  if (with_data) {
+    a.seg[a.count++] = {rw.addr, heap_base + total, copy + total, rw.size, Perm_Rw};
+    memcpy(reinterpret_cast<void*>(copy + total), reinterpret_cast<const void*>(rw.addr), rw.size);
+  }
   const u32 rc = reinterpret_cast<u32 (*)(Args*)>(stub.va)(&a);
   UnmapCodePage(proc, stub);
   if (rc != 0) return skip("the kernel refused the swap", rc);
   snprintf(g_status, sizeof(g_status),
-           "[code blocks] text %llu KB and read-only data %llu KB now on a copy in line with 2 MB blocks: room for %llu and "
-           "%llu blocks (0x%llX, copy 0x%llX)",
+           "[code blocks] text %llu KB and read-only data %llu KB%s now on a copy in line with 2 MB blocks: room for %llu and "
+           "%llu blocks%s (0x%llX, copy 0x%llX)",
            static_cast<unsigned long long>(text.size >> 10), static_cast<unsigned long long>(ro.size >> 10),
-           static_cast<unsigned long long>(Blocks(text_va, text.size)),
+           with_data ? " and data" : "", static_cast<unsigned long long>(Blocks(text_va, text.size)),
            static_cast<unsigned long long>(Blocks(text_va + text.size, ro.size)),
-           static_cast<unsigned long long>(text_va), static_cast<unsigned long long>(copy));
+           with_data ? " (and the data's)" : "", static_cast<unsigned long long>(text_va),
+           static_cast<unsigned long long>(copy));
+  const size_t used = strlen(g_status);
+  if (with_data) {
+    snprintf(g_status + used, sizeof(g_status) - used, "; data %llu KB, %llu blocks",
+             static_cast<unsigned long long>(rw.size >> 10),
+             static_cast<unsigned long long>(Blocks(rw.addr, rw.size)));
+  } else {
+    snprintf(g_status + used, sizeof(g_status) - used, "%s", data_note[0] ? data_note : "; data left: switched off");
+  }
 }
 
 __attribute__((constructor(101))) void RexCodeBlocksInit() {
@@ -311,11 +374,11 @@ __attribute__((constructor(101))) void RexCodeBlocksInit() {
     SelfTest(CUR_PROCESS_HANDLE);
     return;
   }
-  if (TurnedOffInToml()) {
+  if (TurnedOffInToml("banjo_code_blocks")) {
     snprintf(g_status, sizeof(g_status), "[code blocks] off (banjo_code_blocks = false)");
     return;
   }
-  Apply(proc);
+  Apply(proc, !TurnedOffInToml("ssasr_code_blocks_data"));
 }
 
 }  // namespace

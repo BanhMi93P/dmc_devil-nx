@@ -2,6 +2,7 @@
 #include "renut_engine/gpu/banjo_renut_deko3d.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -41,6 +42,12 @@ REXCVAR_DEFINE_BOOL(banjo_deko3d_log_writer, true, "Banjo/Enhancements",
 // (2026-11-21, blur-nx's console bisect: with it on, Blur's races drew rainbow colour fringes, its release NRO too;
 // docs/off-by-default.md section 1).
 // banjo-nx (2026-11-20, the rebase's console runs: 20,000 stages on the generic variant): plume's logMisses.
+REXCVAR_DEFINE_BOOL(renut_dksh_unlocked_reads, true, "Banjo/Enhancements",
+                    "deko3d (port 473): read DKSH cache records via per-thread read-only handle with lock held only for index lookup")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(ssasr_present_uncompressed, true, "SSASR/GPU",
+                    "deko3d (port 479): make swapchain images without hardware compression so present skips decompression")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_deko3d_log_misses, false, "Banjo/Diagnostics",
                     "deko3d renderer: every shader variant a draw got the generic one for (neither loaded nor in "
                     "deko3d_shaders.bin) is logged once to deko3d.log as a \"run-time variant\" line, for "
@@ -326,6 +333,45 @@ const PackageEntry *Find(InstalledPackage &p, uint64_t hash) {
 constexpr char kCacheTag[16] = "uam110-sw8-bnx5";
 
 constexpr uint32_t kDkshMagic = 0x48534B44u;  // "DKSH", the first word of every record's data
+
+struct DkshReader {
+  FILE *file = nullptr;
+  bool refused = false;
+  ~DkshReader() {
+    if (file)
+      std::fclose(file);
+  }
+};
+thread_local DkshReader t_dksh_reader;
+std::atomic<uint64_t> g_dksh_unlocked_reads{0}, g_dksh_locked_reads{0};
+
+bool DkshUnlockedReadsOn() {
+  static const bool on = REXCVAR_GET(renut_dksh_unlocked_reads);
+  return on;
+}
+
+bool ReadDkshUnlocked(const std::string &path, long offset, std::vector<uint8_t> &dksh) {
+  DkshReader &r = t_dksh_reader;
+  if (r.refused || path.empty())
+    return false;
+  if (!r.file) {
+    r.file = std::fopen(path.c_str(), "rb");
+    if (!r.file) {
+      r.refused = true;
+      static std::atomic<bool> logged{false};
+      if (!logged.exchange(true))
+        REXLOG_WARN("[deko3d] DKSH cache {}: a second read handle could not be opened; reads stay under the cache's "
+                    "lock (renut_dksh_unlocked_reads)", path);
+      return false;
+    }
+    std::setvbuf(r.file, nullptr, _IONBF, 0);
+  }
+  uint32_t magic = 0;
+  if (std::fseek(r.file, offset, SEEK_SET) != 0 || std::fread(dksh.data(), 1, dksh.size(), r.file) != dksh.size())
+    return false;
+  std::memcpy(&magic, dksh.data(), sizeof(magic));
+  return magic == kDkshMagic;
+}
 
 #pragma pack(push, 1)
 struct BdkiHeader {
@@ -708,6 +754,7 @@ void InstallShaderCache() {
   });
   // banjo-nx (2026-10-18, GPU bandwidth): depth compression and Zcull, which the device and its textures take.
   plume::Deko3DOptions options;
+  options.swapchainCompression = !REXCVAR_GET(ssasr_present_uncompressed);  // port 479
   options.depthCompression = Deko3DDepthCompressionOn();
   options.zcull = Deko3DZcullOn();
   options.msaaPositions = Deko3DMsaaPositionsOn();  // 2026-10-30, from sasrt-nx
@@ -753,6 +800,29 @@ void InstallShaderCache() {
   plume::SetDeko3DShaderCache(
       [](uint64_t key, std::vector<uint8_t> &dksh) {
         DkshCache &c = g_cache;
+        if (DkshUnlockedReadsOn()) {
+          long offset = 0;
+          {
+            std::lock_guard<std::mutex> lock(c.mutex);
+            auto it = c.index.find(key);
+            if (it == c.index.end() || !c.file) {
+              c.misses++;
+              return false;
+            }
+            offset = it->second.first;
+            dksh.resize(it->second.second);
+          }
+          if (ReadDkshUnlocked(c.path, offset, dksh)) {
+            const uint64_t n = g_dksh_unlocked_reads.fetch_add(1, std::memory_order_relaxed) + 1;
+            std::lock_guard<std::mutex> lock(c.mutex);
+            c.hits++;
+            if (n == 1 || ((n & (n - 1)) == 0 && n >= 1024))
+              REXLOG_INFO("[deko3d] DKSH cache reads without its lock (renut_dksh_unlocked_reads): {}, {} under it",
+                          n, g_dksh_locked_reads.load(std::memory_order_relaxed));
+            return true;
+          }
+          g_dksh_locked_reads.fetch_add(1, std::memory_order_relaxed);
+        }
         std::lock_guard<std::mutex> lock(c.mutex);
         auto it = c.index.find(key);
         if (it == c.index.end() || !c.file) {

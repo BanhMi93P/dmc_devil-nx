@@ -646,6 +646,10 @@ StfsContainerDevice::Error StfsContainerDevice::ReadSTFS() {
           entry->block_list_.push_back({0, offset, block_size});
           remaining_size -= block_size;
           auto block_hash = GetBlockHash(block_index);
+          if (!block_hash) {
+            REXFS_ERROR("ReadSTFS: null block_hash for file block 0x{:X}", block_index);
+            break;
+          }
           block_index = block_hash->level0_next_block();
         }
 
@@ -674,6 +678,10 @@ StfsContainerDevice::Error StfsContainerDevice::ReadSTFS() {
     }
 
     auto block_hash = GetBlockHash(table_block_index);
+    if (!block_hash) {
+      REXFS_ERROR("ReadSTFS: null block_hash for directory table block 0x{:X}", table_block_index);
+      break;
+    }
     table_block_index = block_hash->level0_next_block();
     if (table_block_index == kEndOfChain) {
       break;

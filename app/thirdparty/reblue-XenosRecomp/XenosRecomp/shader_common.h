@@ -305,10 +305,12 @@ float renutPWLGammaToLinear(float gamma)
 {
     gamma = saturate(gamma);
     const bool high = gamma >= 96.0 / 255.0;
-    const float scale = select(high, select(gamma >= 192.0 / 255.0, 8.0 / 1024.0, 4.0 / 1024.0),
-                               select(gamma >= 64.0 / 255.0, 2.0 / 1024.0, 1.0 / 1024.0));
-    const float offset = select(high, select(gamma >= 192.0 / 255.0, -1024.0, -256.0),
-                                select(gamma >= 64.0 / 255.0, -64.0, 0.0));
+    // Port 416 (gears-nx's of 2026-11-20): the literals float (f). select() of literals alone is double in DXC: fp64 in
+    // every gamma fetch (a small fraction of the float rate on Maxwell and the PC's GPUs).
+    const float scale = select(high, select(gamma >= 192.0f / 255.0f, 8.0f / 1024.0f, 4.0f / 1024.0f),
+                               select(gamma >= 64.0f / 255.0f, 2.0f / 1024.0f, 1.0f / 1024.0f));
+    const float offset = select(high, select(gamma >= 192.0f / 255.0f, -1024.0f, -256.0f),
+                                select(gamma >= 64.0f / 255.0f, -64.0f, 0.0f));
     float value = gamma * (255.0 * 1024.0) * scale + offset;  // not "linear": an HLSL keyword
     value += trunc(value * scale);
     return value * (1.0 / 1023.0);
@@ -348,13 +350,13 @@ float renutTextureScale(uint resourceDescriptorIndex)
 {
     const uint code = (resourceDescriptorIndex >> RENUT_RESOLUTION_SCALE_SHIFT) & 7u;
     // banjo-nx: select(), not a chain of ?: (a branch each; the code is the descriptor's, known only at run time).
-    return select(code == 1u, 2.0 / 3.0,
-           select(code == 2u, 1.5,
-           select(code == 3u, 2.0,
-           select(code == 4u, 3.0,
-           select(code == 5u, 4.0,
-           select(code == 6u, 6.0,
-           select(code == 7u, 4.0 / 3.0, 1.0)))))));
+    return select(code == 1u, 2.0f / 3.0f,  // port 416: float literals (2/3 and 4/3 round to the same floats)
+           select(code == 2u, 1.5f,
+           select(code == 3u, 2.0f,
+           select(code == 4u, 3.0f,
+           select(code == 5u, 4.0f,
+           select(code == 6u, 6.0f,
+           select(code == 7u, 4.0f / 3.0f, 1.0f)))))));
 }
 
 // A scaled texture's guest width and height from its host ones.
@@ -757,9 +759,9 @@ bool banjoAlphaFailsEarlyRt(float alpha, uint func, float reference)
 // horizontal neighbour), then of that pair along y.
 void banjoEarlyAlphaQuad(bool fails)
 {
-    const float f = select(fails, 1.0, 0.0);
+    const float f = select(fails, 1.0f, 0.0f);  // port 416: float literals
     const float dx = ddx_fine(f);
-    const float pair = select(and(f == 1.0, dx == 0.0), 1.0, 0.0);
+    const float pair = select(and(f == 1.0, dx == 0.0), 1.0f, 0.0f);
     const float dy = ddy_fine(pair);
     if (pair == 1.0 && dy == 0.0)
         discard;

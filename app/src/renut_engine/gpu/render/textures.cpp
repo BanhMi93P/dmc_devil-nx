@@ -32,6 +32,9 @@
 #include "renut_engine/gpu/render/draw.h"
 #include "renut_engine/gpu/render/graphics_options.h"
 #include "renut_engine/gpu/backend/video.h"
+#if defined(PLUME_DEKO3D)
+#include <plume_deko3d.h>
+#endif
 
 namespace renut::gpu {
 
@@ -1794,26 +1797,28 @@ constexpr uint64_t kColdFrames = 120;
 constexpr uint64_t kColdFramesUrgent = 8;
 bool g_memory_pressure = false;  // the last check found less than the reserve left
 
-void EvictColdTexturesLocked(uint64_t reserve) {
+void EvictColdTexturesLocked(uint64_t reserve, bool force = false) {
   const bool slots = Video::TextureSlotsInUseLocked() >= kEvictPressureSlots;
   uint64_t left = 0, used = 0, budget = 0;
   bool low = false;
   if (!slots) {
     const GpuMemoryUsage memory = QueryGpuMemory(State().device.get());
-    if (!memory.valid)
+    if (memory.valid) {
+      // The device-local heaps where there are any (a PC's video memory); otherwise the shared ones.
+      const bool local = memory.local_budget != 0;
+      budget = local ? memory.local_budget : memory.shared_budget;
+      used = local ? memory.local_used : memory.shared_used;
+      left = budget > used ? budget - used : 0;
+    } else if (!force) {
       return;
-    // The device-local heaps where there are any (a PC's video memory); otherwise the shared ones.
-    const bool local = memory.local_budget != 0;
-    budget = local ? memory.local_budget : memory.shared_budget;
-    used = local ? memory.local_used : memory.shared_used;
-    if (!budget)
+    }
+    if (!force && !budget)
       return;
-    left = budget > used ? budget - used : 0;
     // sasrt-nx (2026-11-09, sasrt_memory_governor; port 58): while the heap and the GPU region are low, too (the budget
     // is the driver's figure, the governor's is what a block or an allocation can still have)
     low = banjo::renut_gpu::MemoryLow();
-    g_memory_pressure = left < reserve || low;
-    if (left >= reserve && !low)
+    g_memory_pressure = force || left < reserve || low;
+    if (!force && left >= reserve && !low)
       return;
     DropParkedTexturesLocked();  // port 168: the parked textures first
     // renut-ultimate (2026-11-17, port 148): blur_renut_texture_pool's kept images first (Video::DropTexturePoolLocked).
@@ -1825,7 +1830,7 @@ void EvictColdTexturesLocked(uint64_t reserve) {
     }
   }
   const uint64_t cold_frames =
-      !slots && (left < reserve / 2 || (low && banjo::renut_gpu::MemoryCritical())) ? kColdFramesUrgent : kColdFrames;
+      (!slots && (force || left < reserve / 2 || (low && banjo::renut_gpu::MemoryCritical()))) ? kColdFramesUrgent : kColdFrames;
   const bool keep_gpu_written = banjo::renut_gpu::KeepGpuWritten();
   std::vector<u32> cold;
   for (const auto &[va, t] : g_textures) {
@@ -1885,6 +1890,14 @@ void AdvanceTextureFrameLocked() {
       EvictColdTexturesLocked(reserve);
     }
   }
+}
+
+void ReclaimUploadMemoryLocked() {
+  EvictColdTexturesLocked(banjo::renut_gpu::TextureReserveBytes(), true);
+#if defined(PLUME_DEKO3D)
+  plume::Deko3DReleaseEmptyImageChunks();
+  plume::Deko3DRegionGiveBack();
+#endif
 }
 
 void ReleaseHostTexturesInMemoryLocked(u32 physical, u32 size) {

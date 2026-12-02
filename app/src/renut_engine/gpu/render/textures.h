@@ -179,6 +179,8 @@ struct HostTexture {
   bool held_current = false;
   // kameo-nx (2026-11-03, banjo_deko3d_color_handover): the resolve left in that image is a colour resolve.
   bool handed_color = false;
+  // Port 466 (renut_handover_seed_dest): true once a colour resolve has been written to this texture.
+  bool handover_seeded = false;
 };
 
 struct TextureBinding {
@@ -326,6 +328,8 @@ HostTexture *FindHostTextureLocked(u32 texture_va);
 uint32_t RawViewSlotLocked(HostTexture &t);
 
 void ReleaseHostTextureLocked(u32 texture_va);
+// dmc_devil-nx: called by UploadRing::AddChunk on createBuffer failure to free parked/cold GPU memory.
+void ReclaimUploadMemoryLocked();
 
 // The game freed the guest memory at physical address 'physical' ('size'
 // bytes): the host textures whose data was there go. N&B's level textures are
