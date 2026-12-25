@@ -48,6 +48,10 @@ REXCVAR_DEFINE_BOOL(renut_dksh_unlocked_reads, true, "Banjo/Enhancements",
 REXCVAR_DEFINE_BOOL(ssasr_present_uncompressed, true, "SSASR/GPU",
                     "deko3d (port 479): make swapchain images without hardware compression so present skips decompression")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(renut_lsfg_compute_jobs, 512, "Renut",
+                     "deko3d queue maxConcurrentComputeJobs for LSFG compute dispatches (128-4096)")
+    .range(128, 4096)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(banjo_deko3d_log_misses, false, "Banjo/Diagnostics",
                     "deko3d renderer: every shader variant a draw got the generic one for (neither loaded nor in "
                     "deko3d_shaders.bin) is logged once to deko3d.log as a \"run-time variant\" line, for "
@@ -755,6 +759,7 @@ void InstallShaderCache() {
   // banjo-nx (2026-10-18, GPU bandwidth): depth compression and Zcull, which the device and its textures take.
   plume::Deko3DOptions options;
   options.swapchainCompression = !REXCVAR_GET(ssasr_present_uncompressed);  // port 479
+  options.maxComputeJobs = uint32_t(std::clamp<int32_t>(REXCVAR_GET(renut_lsfg_compute_jobs), 128, 4096));
   options.depthCompression = Deko3DDepthCompressionOn();
   options.zcull = Deko3DZcullOn();
   options.msaaPositions = Deko3DMsaaPositionsOn();  // 2026-10-30, from sasrt-nx

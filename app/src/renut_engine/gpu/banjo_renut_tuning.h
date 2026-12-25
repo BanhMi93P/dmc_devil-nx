@@ -425,6 +425,7 @@ void CountSmaa();  // banjo_renut_smaa: a frame done
 int32_t RenderHeightHandheld();
 int32_t RenderHeightDocked();
 int32_t DisplayHeightDocked();
+bool ConsoleModeDocked();
 int UpscaleFilter();
 bool HostMipsOn();  // banjo_renut_host_mips (read at start)
 void CountUiUpscale(bool scaled);

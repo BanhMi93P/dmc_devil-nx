@@ -29,6 +29,10 @@ this repository (`app/`, `tools/`, `docs/`) is GPL-3.0 (`LICENSE`).
   ports to reuse it.
 - **plume** (`app/thirdparty/plume`): MIT; its deko3d back end (`plume_deko3d*`) is banjo-nx's, under the same licence.
 - **uam** (`app/thirdparty/uam`): zlib (uam), MIT (the Mesa files it imports), MPL-2.0 (SwitchWakerHD's patches).
+- **lsfg-deko3d** (`app/thirdparty/lsfg-deko3d`): GPL-3.0-or-later (PalindromicBreadLoaf).
+- **lsfg_present** (`app/src/renut_engine/gpu/backend/lsfg_present.{h,cpp}`): GPL-3.0-or-later (derived from `blacklight_reswitch` / `renut_nx_ultimate_base` / `celosia-nx`, lemasterxar5 & ChanseyIsTheBest).
+- **lsfg_dxbc / lsfg_order / on-Switch preparer** (`app/src/renut_engine/gpu/backend/lsfg_{dxbc,order,translate,prepare_renut}*`): GPL-3.0-or-later (derived from [StevensND/nfsmw-nx](https://github.com/StevensND/nfsmw-nx) & Bánh Mì).
+- **SPIRV-Cross** (`app/thirdparty/spirv-cross`): Apache-2.0 / MIT (KhronosGroup).
 - **reblue-XenosRecomp** (`app/thirdparty/reblue-XenosRecomp`): MIT, with its own third-party folder (zstd, xxHash,
   smol-v, DXC) under their licences.
 - **Dear ImGui** (`app/thirdparty/imgui`, the PC build's overlay): MIT.

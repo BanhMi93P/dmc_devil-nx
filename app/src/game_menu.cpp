@@ -28,6 +28,9 @@
 #include "game_menu_fonts.h"
 #include "game_menu_text.h"  // blur-nx (2026-11-18): the menu's text in the Xbox 360's twelve languages
 #include "renut_engine/gpu/banjo_renut_tuning.h"  // RequestFrameDiagCapture
+#if defined(RENUT_LSFG)
+#include "renut_engine/gpu/backend/lsfg_present.h"
+#endif
 
 #include <rex/system/flags.h>              // rex::system::EffectiveLanguage
 #include <rex/system/util/xdbf_utils.h>    // the game's own languages (its XDBF)  // blur-nx (2026-11-18): Dear ImGui's misc/fonts, embedded by CMake (app/CMakeLists.txt)
@@ -64,6 +67,8 @@ void BlurSetFrameCapLive(int fps);
 int BlurFrameCapNow();
 
 namespace blur {
+
+std::atomic<bool> g_renut_game_menu_open{false};
 
 // banjo-nx (2026-11-19): a game's own Settings rows (game_menu.h, SetGameMenuRows).
 static GameMenuRowsHook g_game_rows = nullptr;
@@ -393,6 +398,20 @@ std::vector<Setting> MakeSettings(const std::string& file) {
   add(T_FRAMERATE, "frame_cap", false, {Q("30 fps", "30"), Q("60 fps", "60"), Q(Tr(C_OFF), "Off")}, 0,
       Tr(H_FRAMERATE));
   add(T_VSYNC, "renut_vsync", false, on_off(), 1, Tr(H_VSYNC));
+#if defined(RENUT_LSFG)
+  add(T_LSFG_MODE, "renut_lsfg_mode", false,
+      {C(Tr(C_OFF), "0", "0"), C("30 -> 60", "1", "1"), C("25 -> 50", "2", "2"), C("20 -> 40", "3", "3")}, 1,
+      Tr(H_LSFG_MODE));
+  add(T_LSFG_PERF, "renut_lsfg_performance", false, on_off(), 0, Tr(H_LSFG_PERF));
+  add(T_LSFG_FLOW, "renut_lsfg_flow", false, {C("1/1", "1", "1"), C("1/2", "2", "2"), C("1/4", "4", "4")}, 2,
+      Tr(H_LSFG_FLOW));
+  add(T_LSFG_H_HH, "renut_lsfg_height_handheld", false,
+      {C("360p", "360", "360"), C("480p", "480", "480"), C("540p", "540", "540"), C("720p", "720", "720")}, 2,
+      Tr(H_LSFG_H_HH));
+  add(T_LSFG_H_DOCK, "renut_lsfg_height_docked", false,
+      {C("480p", "480", "480"), C("540p", "540", "540"), C("720p", "720", "720"), C("1080p", "1080", "1080")}, 2,
+      Tr(H_LSFG_H_DOCK));
+#endif
   add(T_HANDHELD, "banjo_renut_render_height_handheld", false,
       {C("853x480 (480p)", "480", "480"), C("960x540 (540p)", "540", "540"), C("1024x576", "576", "576"),
        C("1088x612", "612", "612"), C("1152x648", "648", "648"), C("1216x684", "684", "684"),
@@ -455,7 +474,8 @@ std::vector<Setting> MakeSettings(const std::string& file) {
   for (Setting& x : s)  // the render targets are made anew for these: once, when the menu closes
     if (x.key == "banjo_renut_render_height_handheld" || x.key == "banjo_renut_render_height_docked" ||
         x.key == "banjo_renut_dynamic_resolution_handheld" || x.key == "banjo_renut_dynamic_resolution_docked" ||
-        x.key == "msaa_level" || x.key == "dmc_env_shadows" || x.key == "dmc_char_shadows")
+        x.key == "msaa_level" || x.key == "dmc_env_shadows" || x.key == "dmc_char_shadows" ||
+        x.key == "renut_lsfg_flow" || x.key == "renut_lsfg_height_handheld" || x.key == "renut_lsfg_height_docked")
       x.apply_on_close = true;
   add(T_MENUFONT, "menu_font", false,
       {Q(Tr(C_SYSTEM), "System"), Q(Tr(C_PIXEL), "Pixel"), Q("Roboto", "Roboto"), Q("Karla", "Karla"),
@@ -691,6 +711,7 @@ GameMenuDialog::GameMenuDialog(rex::ui::ImGuiDrawer* drawer, std::filesystem::pa
 
 GameMenuDialog::~GameMenuDialog() {
   rex::ui::UnregisterBind("bind_game_menu");
+  g_renut_game_menu_open.store(false, std::memory_order_relaxed);
   if (state_ != State::kClosed)
     rex::ui::SetGameInputBlocked(false);
 }
@@ -714,6 +735,7 @@ void GameMenuDialog::Open() {
   }
   LoadValues();
   rex::ui::SetGameInputBlocked(true);
+  g_renut_game_menu_open.store(true, std::memory_order_relaxed);
   state_ = State::kOpening;
   scroll_to_row_ = true;
   REXLOG_INFO("game menu: open");
@@ -828,6 +850,10 @@ void GameMenuDialog::Apply(Setting& s) {
   }
   if (!rex::cvar::SetFlagByName(s.key, c.raw))
     REXLOG_WARN("game menu: {} = {} not taken", s.key, c.raw);
+#if defined(RENUT_LSFG)
+  if (s.key == "renut_lsfg_mode" || s.key == "renut_lsfg_performance")
+    renut::gpu::lsfg_present::KickPrepareIfNeeded();
+#endif
 #if REX_PLATFORM_SWITCH
   if (s.key.rfind("input_p", 0) == 0)
     rex::input::nx::RebuildButtonMaps();
@@ -894,6 +920,7 @@ void GameMenuDialog::OnDraw(ImGuiIO& io) {
     // Nothing drawn; the game gets its controllers back once every button is up (the + that closed the menu too).
     if (!AnyButtonDown()) {
       rex::ui::SetGameInputBlocked(false);
+      g_renut_game_menu_open.store(false, std::memory_order_relaxed);
       state_ = State::kClosed;
     }
     return;
@@ -1317,6 +1344,16 @@ void GameMenuDialog::DrawFooter(float height) {
   dl->AddLine(ImVec2(p.x - 4.0f, p.y + font * 0.2f), ImVec2(p.x + width + 4.0f, p.y + font * 0.2f), U32(kAccentDim), 2.0f);
   bool warning = false;
   const std::string* help = HelpOf(tab_, row_, settings_, controls_, &warning);
+  std::string help_buf;
+#if defined(RENUT_LSFG)
+  if (tab_ == kSettings && row_[0] < int(settings_.size()) &&
+      settings_[size_t(row_[0])].key.rfind("renut_lsfg_", 0) == 0) {
+    help_buf = renut::gpu::lsfg_present::StatusText();
+    if (help && !help->empty())
+      help_buf += "  |  " + *help;
+    help = &help_buf;
+  }
+#endif
   if (help && !help->empty())
     dl->AddText(g_text_font, g_text_size, ImVec2(p.x + font * 0.3f, p.y + font * 0.45f),
                 U32(warning ? kWarn : kTextDim), help->c_str(), nullptr, width - font * 0.6f);

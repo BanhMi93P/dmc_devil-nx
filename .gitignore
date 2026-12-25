@@ -67,3 +67,8 @@ output/
 scratch/
 temp/
 **/.gradle/
+
+# Lossless Scaling user files & compiled LSFG caches (NEVER commit)
+/lsfg/
+Lossless.dll
+lsfgdump/

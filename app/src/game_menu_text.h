@@ -25,6 +25,8 @@ enum MenuText : int {
   H_ENV_SHADOWS, H_CHAR_SHADOWS, H_SHOW_FPS, H_SHOW_PROFILER, H_FRAME_DIAG,
   C_CAPTURE,
   T_VSYNC, H_VSYNC,
+  T_LSFG_MODE, H_LSFG_MODE, T_LSFG_PERF, H_LSFG_PERF, T_LSFG_FLOW, H_LSFG_FLOW,
+  T_LSFG_H_HH, H_LSFG_H_HH, T_LSFG_H_DOCK, H_LSFG_H_DOCK,
   kMenuTextCount
 };
 
@@ -95,6 +97,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "VSync",
         "Off (recommended on Switch): prevents 22-29 fps frames from snapping down to 20 fps without tearing on the "
         "Switch compositor. On: locks presents to the 60 Hz display refresh.",
+        "Lossless Scaling (LSFG)", "Auto-enables 30->60 when Lossless.dll or cache is in lsfg/. Compiles 25 shaders on first run.",
+        "LSFG performance mode", "Light neural network (recommended on Switch). Off uses Quality (heavier GPU).",
+        "LSFG flow scale", "Optical flow resolution divisor (1/4 recommended on Switch).",
+        "LSFG handheld height", "Generated frame height in handheld mode (540p recommended for stock clocks).",
+        "LSFG docked height", "Generated frame height in docked mode (720p recommended).",
     },
     {  // French
         "Paramètres", "Succès", "Commandes J%d",
@@ -153,6 +160,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "Synchronisation verticale",
         "Désactivé (recommandé sur Switch) : évite la chute à 20 i/s des images à 22-29 i/s sans déchirement sur Switch. "
         "Activé : verrouille sur 60 Hz.",
+        "Lossless Scaling (LSFG)", "Active automatiquement 30->60 si Lossless.dll ou le cache est présent dans lsfg/.",
+        "Mode performance LSFG", "Réseau léger (recommandé sur Switch).",
+        "Échelle de flux LSFG", "Diviseur de flux optique (1/4 recommandé).",
+        "Hauteur LSFG portable", "Hauteur générée en mode portable (540p recommandé).",
+        "Hauteur LSFG TV", "Hauteur générée en mode TV (720p recommandé).",
     },
     {  // German
         "Einstellungen", "Erfolge", "Steuerung S%d",
@@ -212,6 +224,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "VSync",
         "Aus (auf Switch empfohlen): verhindert den Abfall auf 20 fps bei 22-29 fps ohne Tearing. Ein: synchronisiert "
         "mit 60 Hz.",
+        "Lossless Scaling (LSFG)", "Aktiviert 30->60 automatisch, wenn Lossless.dll oder Cache in lsfg/ liegt.",
+        "LSFG Performance-Modus", "Leichtes Netzwerk (auf Switch empfohlen).",
+        "LSFG Flow-Skalierung", "Optical-Flow-Teiler (1/4 empfohlen).",
+        "LSFG Handheld-Höhe", "Erzeugte Bildhöhe im Handheld-Modus (540p empfohlen).",
+        "LSFG TV-Höhe", "Erzeugte Bildhöhe im TV-Modus (720p empfohlen).",
     },
     {  // Italian
         "Impostazioni", "Obiettivi", "Comandi G%d",
@@ -270,6 +287,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "Cattura",
         "VSync",
         "No (consigliato su Switch): evita il calo a 20 fps per frame da 22-29 fps senza tearing. Sì: blocca a 60 Hz.",
+        "Lossless Scaling (LSFG)", "Attiva automaticamente 30->60 se Lossless.dll o la cache è in lsfg/.",
+        "Modalità prestazioni LSFG", "Rete leggera (consigliata su Switch).",
+        "Scala flusso LSFG", "Divisore del flusso ottico (1/4 consigliato).",
+        "Altezza LSFG portatile", "Altezza generata in portatile (540p consigliato).",
+        "Altezza LSFG TV", "Altezza generata su TV (720p consigliato).",
     },
     {  // Spanish
         "Ajustes", "Logros", "Controles J%d",
@@ -327,6 +349,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "Capturar",
         "VSync",
         "No (recomendado en Switch): evita que 22-29 fps caigan a 20 fps sin tearing. Sí: sincroniza a 60 Hz.",
+        "Lossless Scaling (LSFG)", "Activa 30->60 automáticamente si Lossless.dll o la caché está en lsfg/.",
+        "Modo rendimiento LSFG", "Red ligera (recomendada en Switch).",
+        "Escala de flujo LSFG", "Divisor de flujo óptico (1/4 recomendado).",
+        "Altura LSFG portátil", "Altura generada en modo portátil (540p recomendado).",
+        "Altura LSFG TV", "Altura generada en TV (720p recomendado).",
     },
     {  // Polish
         "Ustawienia", "Osiągnięcia", "Sterowanie G%d",
@@ -383,6 +410,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "Zapisz",
         "VSync",
         "Wył. (zalecane na Switchu): zapobiega spadkom z 22-29 kl./s do 20 kl./s bez rozrywania obrazu. Wł.: 60 Hz.",
+        "Lossless Scaling (LSFG)", "Automatycznie włącza 30->60, gdy w lsfg/ jest Lossless.dll lub cache.",
+        "Tryb wydajności LSFG", "Lekka sieć (zalecana na Switchu).",
+        "Skala przepływu LSFG", "Dzielnik przepływu optycznego (zalecane 1/4).",
+        "Wysokość LSFG przenośny", "Wysokość klatek w trybie przenośnym (540p).",
+        "Wysokość LSFG TV", "Wysokość klatek w trybie stacjonarnym (720p).",
     },
     {  // Russian
         "Настройки", "Достижения", "Управление И%d",
@@ -439,6 +471,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "Снять",
         "Вертикальная синхронизация",
         "Выкл. (рекомендуется для Switch): не снижает 22-29 к/с до 20 к/с без разрывов кадра. Вкл.: 60 Гц.",
+        "Lossless Scaling (LSFG)", "Автоматически включает 30->60 при наличии Lossless.dll или кэша в lsfg/.",
+        "Режим производительности LSFG", "Облегчённая сеть (рекомендуется для Switch).",
+        "Масштаб потока LSFG", "Делитель оптического потока (рекомендуется 1/4).",
+        "Высота LSFG (портатив)", "Высота генерируемых кадров в портативе (540p).",
+        "Высота LSFG (ТВ)", "Высота генерируемых кадров на ТВ (720p).",
     },
     {  // Portuguese
         "Configurações", "Conquistas", "Controles J%d",
@@ -496,6 +533,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "Capturar",
         "VSync",
         "Não (recomendado no Switch): evita queda de 22-29 fps para 20 fps sem tearing. Sim: trava em 60 Hz.",
+        "Lossless Scaling (LSFG)", "Ativa 30->60 automaticamente se Lossless.dll ou cache estiver em lsfg/.",
+        "Modo desempenho LSFG", "Rede leve (recomendada no Switch).",
+        "Escala de fluxo LSFG", "Divisor de fluxo óptico (1/4 recomendado).",
+        "Altura LSFG portátil", "Altura gerada no modo portátil (540p recomendado).",
+        "Altura LSFG TV", "Altura gerada na TV (720p recomendado).",
     },
     {  // Japanese
         "設定", "実績", "P%d 操作",
@@ -545,6 +587,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "取得",
         "垂直同期",
         "オフ（Switch推奨）：ティアリングなしで22〜29fpsが20fpsに落ちるのを防ぎます。オン：60Hz固定。",
+        "Lossless Scaling (LSFG)", "lsfg/にLossless.dllまたはキャッシュがある場合、自動で30->60を有効化します。",
+        "LSFG パフォーマンス", "軽量モデル（Switch推奨）。",
+        "LSFG フロー解像度", "オプティカルフロー倍率（1/4推奨）。",
+        "LSFG 携帯モード高さ", "携帯モードの生成高さ（540p推奨）。",
+        "LSFG TVモード高さ", "TVモードの生成高さ（720p推奨）。",
     },
     {  // Korean
         "설정", "도전 과제", "P%d 조작",
@@ -594,6 +641,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "캡처",
         "수직 동기화",
         "끔(Switch 권장): 화면 찢어짐 없이 22~29fps가 20fps로 고정 하락하는 현상을 방지합니다. 켬: 60Hz 동기화.",
+        "Lossless Scaling (LSFG)", "lsfg/에 Lossless.dll 또는 캐시가 있으면 자동으로 30->60을 활성화합니다.",
+        "LSFG 성능 모드", "경량 네트워크 (Switch 권장).",
+        "LSFG 플로우 스케일", "옵티컬 플로우 배율 (1/4 권장).",
+        "LSFG 휴대 높이", "휴대 모드 생성 높이 (540p 권장).",
+        "LSFG 독 높이", "독 모드 생성 높이 (720p 권장).",
     },
     {  // Chinese (Simplified)
         "设置", "成就", "P%d 操作",
@@ -640,6 +692,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "捕获",
         "垂直同步",
         "关（Switch 推荐）：防止 22-29 帧掉到 20 帧锁格，且在 Switch 合成器下无撕裂。开：锁定 60 Hz 刷新。",
+        "Lossless Scaling (LSFG)", "当 lsfg/ 目录存在 Lossless.dll 或缓存时自动开启 30->60。",
+        "LSFG 性能模式", "轻量网络（Switch 推荐）。",
+        "LSFG 光流缩放", "光流分辨率除数（推荐 1/4）。",
+        "LSFG 掌机高度", "掌机模式生成高度（推荐 540p）。",
+        "LSFG 底座高度", "底座模式生成高度（推荐 720p）。",
     },
     {  // Chinese (Traditional)
         "設定", "成就", "P%d 操作",
@@ -686,6 +743,11 @@ inline const char* const kMenuTextTable[kMenuLanguages][kMenuTextCount] = {
         "擷取",
         "垂直同步",
         "關（Switch 推薦）：避免 22-29 fps 降檔鎖定到 20 fps，且在 Switch 合成器下無畫面撕裂。開：鎖定 60 Hz。",
+        "Lossless Scaling (LSFG)", "當 lsfg/ 目錄存在 Lossless.dll 或快取時自動開啟 30->60。",
+        "LSFG 效能模式", "輕量網路（Switch 推薦）。",
+        "LSFG 光流縮放", "光流解析度除數（推薦 1/4）。",
+        "LSFG 掌機高度", "掌機模式生成高度（推薦 540p）。",
+        "LSFG 底座高度", "底座模式生成高度（推薦 720p）。",
     },
 };
 

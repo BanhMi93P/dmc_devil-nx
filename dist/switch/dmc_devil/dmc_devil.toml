@@ -43,6 +43,15 @@ renut_clear_split_small_depth = true
 renut_handover_quarantine = true
 renut_handover_seed_dest = true
 
+# Lossless Scaling Frame Generation (auto-enables 30->60 when Lossless.dll or cache is in lsfg/)
+renut_lsfg_mode = 1
+renut_lsfg_performance = true
+renut_lsfg_flow = 4
+renut_lsfg_height_handheld = 540
+renut_lsfg_height_docked = 720
+renut_lsfg_low_latency = true
+renut_lsfg_compute_jobs = 512
+
 # Release Logging & Monitor (all OFF by default for stutter-free gameplay; toggle FPS / Profiler in + / - menu)
 log_level = "warn"
 log_file_writer = false

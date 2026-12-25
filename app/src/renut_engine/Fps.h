@@ -4,6 +4,9 @@
 #include <rex/ui/keybinds.h>
 #include "imgui.h"
 #include "renut_engine/overlays/app_imgui.h"  // renut-ultimate (port 66)
+#if defined(RENUT_LSFG)
+#include "renut_engine/gpu/backend/lsfg_present.h"
+#endif
 #include <chrono>
 #include <memory>
 #include <vector>
@@ -80,15 +83,32 @@ public:
 
         for (auto& counter : fpsManager->counters) {
             float fps = counter->averageFps;
+#if defined(RENUT_LSFG)
+            const bool lsfg_on = renut::gpu::lsfg_present::Active();
+            const float shown = lsfg_on ? renut::gpu::lsfg_present::ShownFps() : 0.0f;
+            const float color_fps = (lsfg_on && shown > 0.5f) ? shown : fps;
+#else
+            const float color_fps = fps;
+#endif
             ImVec4 color;
-            if (fps < 30.0f) color = ImVec4(1.0f, 0.15f, 0.15f, 1.0f);
-            else if (fps < 60.0f) color = ImVec4(1.0f, 0.9f, 0.0f, 1.0f);
-            else if (fps <= 70.0f) color = ImVec4(0.2f, 1.0f, 0.2f, 1.0f);
+            if (color_fps < 30.0f) color = ImVec4(1.0f, 0.15f, 0.15f, 1.0f);
+            else if (color_fps < 60.0f) color = ImVec4(1.0f, 0.9f, 0.0f, 1.0f);
+            else if (color_fps <= 70.0f) color = ImVec4(0.2f, 1.0f, 0.2f, 1.0f);
             else color = ImVec4(0.2f, 0.6f, 1.0f, 1.0f);
 
             // Port 196 (S4ep1-nx's): "Shown" counts new images on the display; cpu and gpu only where a game hook
             // sets them.
+#if defined(RENUT_LSFG)
+            if (lsfg_on && shown > 0.5f) {
+                ImGui::TextColored(color, "%.0f FPS", shown);
+                ImGui::TextColored(ImVec4(0.4f, 0.95f, 1.0f, 1.0f), "LSFG (%.0f real)",
+                                   renut::gpu::lsfg_present::RealFps());
+            } else {
+                ImGui::TextColored(color, "%.0f FPS", fps);
+            }
+#else
             ImGui::TextColored(color, "%.0f FPS", fps);
+#endif
             if (cpuMS > 0.0) ImGui::TextColored(color,"cpu: %.1fms", cpuMS);
             if (gpuMS > 0.0) ImGui::TextColored(color,"gpu: %.1fms", gpuMS);
         }

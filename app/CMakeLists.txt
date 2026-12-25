@@ -773,7 +773,7 @@ if(REXGLUE_PLATFORM_SWITCH)
     else()
         set(_banjo_pgo_profile "${BANJO_PGO_DIR}")
     endif()
-    set(_banjo_opt_targets renut_recomp renut banjo_renut_gpu plume)
+    set(_banjo_opt_targets renut_recomp renut renut_NTJobCode banjo_renut_gpu plume)
     # renut-ultimate (2026-11-07): the SDK runtime (kernel calls, threads, the audio driver) and FFmpeg (XMA decoding) too,
     # their C and C++ only: about 8 % of busy CPU in the console profile of 3 Nov. They were out only because every build
     # folder shared the SDK's libraries (REXGLUE_OUTPUT_IN_BUILD above).
@@ -861,6 +861,9 @@ if(REXGLUE_PLATFORM_SWITCH)
         if(_banjo_inline_options AND TARGET renut_recomp)
             target_compile_options(renut_recomp PRIVATE ${_banjo_inline_options})
             set_property(SOURCE ${BANJO_HOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${_banjo_inline_options})
+        endif()
+        if(_banjo_inline_options AND TARGET renut_NTJobCode)
+            target_compile_options(renut_NTJobCode PRIVATE ${_banjo_inline_options})
         endif()
     elseif(BANJO_PGO)
         message(FATAL_ERROR "BANJO_PGO must be empty, generate or use (got ${BANJO_PGO})")
@@ -1030,7 +1033,7 @@ if(REXGLUE_PLATFORM_SWITCH)
     rexglue_switch_add_nro(renut
         NAME "${RENUT_GAME_NAME}"  # port 193: set once, above
         AUTHOR "Bánh Mì"
-        VERSION "1.01"
+        VERSION "1.0.2"
         ${RENUT_ICON_ARG})
 endif()
 

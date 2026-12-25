@@ -38,6 +38,9 @@
 #include "renut_engine/gpu/backend/video_internal.h"
 #include "renut_engine/gpu/banjo_renut_tuning.h"
 #include "renut_engine/gpu/banjo_renut_record.h"  // banjo-nx (package 28b): banjo_renut_record_worker
+#if defined(RENUT_LSFG) && defined(PLUME_DEKO3D)
+#include "renut_engine/gpu/backend/lsfg_present.h"
+#endif
 #include "renut_engine/gpu/render/surfaces.h"  // banjo-nx (2026-10-28): NoteGpuFrameForDynamicResolution
 #include "renut_engine/gpu/render/textures.h"  // dmc_devil-nx: ReclaimUploadMemoryLocked
 #include <rex/frame_latency.h>  // banjo-nx (2026-10-20): the latency probe's "input -> GPU done"
@@ -1276,6 +1279,9 @@ void Video::BeginShutdown() {
   std::lock_guard lock(s.mutex);
   if (s.queue)
     detail::WaitAllSubmitted(s);
+#if defined(RENUT_LSFG) && defined(PLUME_DEKO3D)
+  lsfg_present::Shutdown();
+#endif
   banjo::renut_gpu::BeforeDeviceDestroyed();  // banjo-nx: the pipeline cache's last save
 }
 

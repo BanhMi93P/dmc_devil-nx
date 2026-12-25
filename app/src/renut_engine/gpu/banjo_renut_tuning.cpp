@@ -1375,6 +1375,9 @@ std::string Report(double seconds) {
   return line;
 }
 }  // namespace renut::gpu::census
+namespace renut::gpu {
+bool ConsoleDocked();
+}
 namespace banjo::renut_gpu {
 
 void StatsGameFrame() {
@@ -2035,6 +2038,7 @@ void CountSmaa() {
 int32_t RenderHeightHandheld() { return REXCVAR_GET(banjo_renut_render_height_handheld); }
 int32_t RenderHeightDocked() { return REXCVAR_GET(banjo_renut_render_height_docked); }
 int32_t DisplayHeightDocked() { return REXCVAR_GET(banjo_renut_display_height_docked); }
+bool ConsoleModeDocked() { return ::renut::gpu::ConsoleDocked(); }
 int UpscaleFilter() { return REXCVAR_GET(banjo_renut_upscale_filter); }
 bool HostMipsOn() {
   static const bool on = REXCVAR_GET(banjo_renut_host_mips);

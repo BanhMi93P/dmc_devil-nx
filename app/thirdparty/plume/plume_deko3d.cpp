@@ -150,6 +150,8 @@ namespace plume {
     // Deko3DSetDedicatedTargets.
     static Deko3DDevice *g_imageDevice = nullptr;
     static std::atomic<bool> g_dedicatedTargets{true};
+    static thread_local bool t_nextTextureUncompressed = false;
+    void Deko3DSetNextTextureUncompressed(bool on) { t_nextTextureUncompressed = on; }
     // banjo-nx (2026-11-20, Deko3DHurryCompiles): threads waiting for a pipeline a background thread builds; while any
     // does, the blocking compiles skip the compile rest (banjo_deko3d_background_compile_share).
     static std::atomic<int> g_compileHurry{0};
@@ -776,16 +778,17 @@ namespace plume {
         m.mipLevels = std::max<uint32_t>(desc.mipLevels, 1);
         uint32_t flags = 0;
         const bool render = (desc.flags & (RenderTextureFlag::RENDER_TARGET | RenderTextureFlag::DEPTH_TARGET)) != 0;
+        const bool loadStore = (desc.flags & (RenderTextureFlag::UNORDERED_ACCESS | RenderTextureFlag::STORAGE)) != 0;
+        const bool noCompress = t_nextTextureUncompressed || loadStore;
         if (render && type != DkImageType_3D) {
             flags |= DkImageFlags_UsageRender;
-            // Colour targets compressed; depth too with Deko3DOptions::depthCompression (SwitchWakerHD's defaults left it
-            // off as not verified).
-            if (!depth || g_deko3dOptions.depthCompression) {
+            // Colour targets compressed unless loadStore/uncompressed; depth too with Deko3DOptions::depthCompression.
+            if ((!depth && !noCompress) || (depth && g_deko3dOptions.depthCompression)) {
                 flags |= DkImageFlags_HwCompression;
                 compressed = true;  // sasrt-nx (2026-10-21): Deko3DOptions::depthResolve
             }
         }
-        if (desc.flags & (RenderTextureFlag::UNORDERED_ACCESS | RenderTextureFlag::STORAGE))
+        if (loadStore)
             flags |= DkImageFlags_UsageLoadStore;
         if (type != DkImageType_3D && canUse2DEngine(format))
             flags |= DkImageFlags_Usage2DEngine;
@@ -1250,6 +1253,7 @@ namespace plume {
         // Scratch (local) memory per warp: Renut's biggest vertex shaders need 32 KB (uam's DKSH headers; 81 of the 4,881
         // need some), variants maybe more: 64 KB a warp (about 8 MB for the GPU's warps).
         qm.perWarpScratchMemorySize = 64u << 10;
+        qm.maxConcurrentComputeJobs = std::clamp<uint32_t>(g_deko3dOptions.maxComputeJobs, 128u, 4096u);
         perWarpScratch = qm.perWarpScratchMemorySize;
         queue = dkQueueCreate(&qm);
         if (!queue) {
@@ -2197,6 +2201,7 @@ namespace plume {
             std::lock_guard<std::mutex> lock(compileMutex);
             compilerReady = true;
         }
+        compileDone.notify_all();
         for (;;) {
             CompileJob *job = nullptr;
             {
@@ -2222,7 +2227,8 @@ namespace plume {
                     // 33-68 s late, the GPU at 51 ms a frame instead of 34 until then, and the prebuild's other
                     // (cached) pipelines queued behind them.
                     pick = std::find_if(compileQueue.begin(), compileQueue.end(), [hurry](const CompileJob *j) {
-                        return (j->async && j->cached) || (!j->async && (j->drawWaits || j->urgent || hurry));
+                        return (j->async && j->cached) ||
+                               (!j->async && (j->drawWaits || j->urgent || hurry || (j->rawCompute && !j->throttle)));
                     });
                     if (pick != compileQueue.end())
                         break;
@@ -2287,7 +2293,7 @@ namespace plume {
                 // searches from there); every compile a draw waits for is named (up to 512), the others the first 64.
                 static uint32_t named = 0, namedBlocking = 0;
                 const bool drawBlocked = !job->async && job->drawWaits;
-                if (drawBlocked ? namedBlocking < 512 : named < 64) {
+                if (!job->rawCompute && (drawBlocked ? namedBlocking < 512 : named < 64)) {
                     (drawBlocked ? namedBlocking : named)++;
                     // The variant's own defines: the lines plume inserted after the first one (2026-10-20: only those;
                     // the shader's defaults further down are not logged). And which shader: the text without them,
@@ -2321,7 +2327,7 @@ namespace plume {
                 }
             }
             // port 56 (mk9-nx, fastFirstCompile): one pass for a compile a drawing thread waits for.
-            const bool fast = !job->async && job->drawWaits && g_deko3dOptions.fastFirstCompile;
+            const bool fast = !job->async && !job->rawCompute && job->drawWaits && g_deko3dOptions.fastFirstCompile;
             uam::Result r = fast ? uam::compileFast(stages[std::min<uint32_t>(job->stage, 5)], job->source->c_str())
                                  : uam::compile(stages[std::min<uint32_t>(job->stage, 5)], job->source->c_str());
             if (fast)
@@ -2366,6 +2372,15 @@ namespace plume {
         uam::shutdown();
         std::lock_guard<std::mutex> lock(compileMutex);
         compilerReady = false;
+        for (CompileJob *j : compileQueue) {
+            if (j->async) {
+                delete j;
+            } else {
+                j->ok = false;
+                j->done = true;
+            }
+        }
+        compileQueue.clear();
         compileDone.notify_all();
     }
 
@@ -2411,6 +2426,56 @@ namespace plume {
         appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
         g_boostActive = false;
         g_deko3dStats.compileBoostNs += armTicksToNs(armGetSystemTick()) - g_boostSince;
+    }
+
+    bool Deko3DDevice::compileRawCompute(const std::string &source, std::vector<uint8_t> &dksh, std::string &log,
+                                        bool throttle) {
+        {
+            std::unique_lock<std::mutex> lock(compileMutex);
+            compileDone.wait(lock, [this] { return compilerReady || compileStop; });
+            if (compileStop) {
+                log = "uam compiler stopped";
+                return false;
+            }
+        }
+        CompileJob job;
+        job.stage = DkStage_Compute;
+        job.source = &source;
+        job.dksh = &dksh;
+        job.log = &log;
+        job.rawCompute = true;
+        job.throttle = throttle;
+        job.drawWaits = false;
+        job.urgent = !throttle;
+        {
+            std::lock_guard<std::mutex> lock(compileMutex);
+            if (compileStop) {
+                log = "uam compiler stopped";
+                return false;
+            }
+            auto at = std::find_if(compileQueue.begin(), compileQueue.end(), [](const CompileJob *j) { return j->async; });
+            compileQueue.insert(at, &job);
+        }
+        compileWake.notify_one();
+        std::unique_lock<std::mutex> lock(compileMutex);
+        compileDone.wait(lock, [this, &job] { return job.done || compileStop; });
+        if (!job.done) {
+            auto it = std::find(compileQueue.begin(), compileQueue.end(), &job);
+            if (it != compileQueue.end())
+                compileQueue.erase(it);
+            log = "uam compiler stopped";
+            return false;
+        }
+        return job.ok;
+    }
+
+    bool Deko3DCompileCompute(const std::string &glsl, std::vector<uint8_t> &dksh, std::string &log, bool throttle) {
+        Deko3DDevice *d = g_imageDevice;
+        if (!d) {
+            log = "no Deko3DDevice";
+            return false;
+        }
+        return d->compileRawCompute(glsl, dksh, log, throttle);
     }
 
     bool Deko3DDevice::compile(DkStage stage, const std::string &source, std::vector<uint8_t> &dksh, std::string &log) {

@@ -851,6 +851,8 @@ namespace plume {
             // banjo-nx (2026-11-20): blocking, for a pipeline its draws badly need (Deko3DSetUrgentVariants: Renut's
             // fetch-specialised pipelines, built on the prebuild thread while the draws use the generic one): no rest.
             bool urgent = false;
+            bool rawCompute = false;  // renut_lsfg: raw GLSL compute compile via plume's single uam worker
+            bool throttle = true;     // renut_lsfg: false skips compile rest while menu is open
             bool background = false;  // asked by a thread that does not draw (Deko3DSetBackgroundThread): queued last
             Deko3DVariantRequest request;  // the text is made from it on the uam thread, one at a time
             std::string ownSource;
@@ -973,6 +975,7 @@ namespace plume {
         // Queues the request once (false: a background thread's, and their cap reached). compileMutex not held.
         bool queueAsync(const Deko3DVariantRequest &request, bool background, bool cached = false);
         bool compile(DkStage stage, const std::string &source, std::vector<uint8_t> &dksh, std::string &log);
+        bool compileRawCompute(const std::string &source, std::vector<uint8_t> &dksh, std::string &log, bool throttle);
         void finishAsync(CompileJob *job);
         // banjo-nx (2026-10-21): Deko3DRefreshPipeline's work; true while a stage still waits.
         bool refreshPipeline(Deko3DGraphicsPipeline *p, bool &changed);
@@ -1110,6 +1113,10 @@ namespace plume {
     // banjo-nx (2026-11-20): this thread waits (true) or no longer waits (false) for a pipeline a background thread builds
     // (Renut's render thread in TakePrebuilt): the blocking compiles skip the compile rest meanwhile. Calls in pairs.
     void Deko3DHurryCompiles(bool waiting);
+    // renut_lsfg: compile a standalone GLSL 450 compute shader on plume's single uam worker (never spawn a second uam thread).
+    bool Deko3DCompileCompute(const std::string &glsl, std::vector<uint8_t> &dksh, std::string &log, bool throttle);
+    // renut_lsfg: make the next texture created on this thread without hardware compression (for LSFG RGBA8/BGRA8 targets).
+    void Deko3DSetNextTextureUncompressed(bool on);
     // banjo-nx (2026-11-01): the shader's GLSL is unpacked by 'loader' when it is needed instead of being kept (see
     // Deko3DGlslSource). The loader must give the same text every time.
     void Deko3DShaderSetGlslLoader(RenderShader *shader, std::function<std::string()> loader);
@@ -1247,6 +1254,7 @@ namespace plume {
     // 4x8 tiles with it).
     struct Deko3DOptions {
         bool swapchainCompression = true;  // Port 479: false skips HwCompression decompression on present
+        uint32_t maxComputeJobs = 512;     // renut_lsfg: DkQueueMaker::maxConcurrentComputeJobs (128..4096)
         bool depthCompression = false;
         bool zcull = false;
         // sasrt-nx (2026-11-11, port 82; its GPU list's row 2; UNTESTED), sasrt_gpu_precise_stencil_write: a pipeline's
